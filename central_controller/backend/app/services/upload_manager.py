@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +36,7 @@ class UploadManager:
         self.ws_manager = ws_manager
         self.repo = UploadRepository()
         self.session_repo = SessionRepository()
+        self._dest_lock = threading.Lock()
 
     @staticmethod
     def _to_response(row: UploadORM) -> UploadResponse:
@@ -215,17 +217,19 @@ class UploadManager:
                 else:
                     sess = self.session_repo.get_session(db, row.session_id)
                     storage_cfg = json.loads(sess.storage_config_json) if sess else {}
-                    dest_path = self.storage_manager.resolve_destination_path(
-                        storage_config=storage_cfg,
-                        session_id=row.session_id,
-                        device_id=row.device_id,
-                        recording_id=row.recording_id,
-                        filename=row.filename,
-                        file_format=row.format,
-                    )
-                    tmp_dest = dest_path.with_suffix(dest_path.suffix + ".tmp")
-                    shutil.move(str(part), str(tmp_dest))
-                    os.replace(str(tmp_dest), str(dest_path))
+                    with self._dest_lock:
+                        dest_path = self.storage_manager.resolve_destination_path(
+                            storage_config=storage_cfg,
+                            session_id=row.session_id,
+                            device_id=row.device_id,
+                            recording_id=row.recording_id,
+                            filename=row.filename,
+                            file_format=row.format,
+                            expected_checksum=actual_checksum,
+                        )
+                        tmp_dest = dest_path.with_name(f"{dest_path.name}.{upload_id}.tmp")
+                        shutil.move(str(part), str(tmp_dest))
+                        os.replace(str(tmp_dest), str(dest_path))
 
                     row.actual_checksum = actual_checksum
                     row.uploaded_bytes = dest_path.stat().st_size
