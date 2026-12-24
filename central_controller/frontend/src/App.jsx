@@ -14,6 +14,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { apiRequest, clearAuth, getStoredToken, getStoredUser } from "./api/client";
+import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { useWebSocket } from "./hooks/useWebSocket";
 import { AuditPage } from "./pages/AuditPage";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -276,56 +277,58 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
         </header>
 
         <main className="page-content">
-          {page === "dashboard" && (
-            <DashboardPage
-              summary={summary}
-              devices={devices}
-              activityLog={activityLog}
-              loading={loadingInitial}
-              onNavigate={setPage}
-              onOpenNetworks={(devId) => {
-                setNetworkTargetDevice(devId);
-                setPage("networks");
-              }}
-            />
-          )}
-          {page === "devices" && (
-            <DevicesPage
-              devices={devices}
-              onRefresh={loadAll}
-              onOpenNetworks={(devId) => {
-                setNetworkTargetDevice(devId);
-                setPage("networks");
-              }}
-            />
-          )}
-          {page === "networks" && (
-            <NetworksPage
-              devices={devices}
-              initialDeviceId={networkTargetDevice}
-              lastScanEvent={lastScanEvent}
-              lastCommandEvent={lastCommandEvent}
-            />
-          )}
-          {page === "sessions" && (
-            <SessionsPage
-              devices={devices}
-              schemas={schemas}
-              storageConfig={storageConfig}
-              liveProgress={liveProgress}
-              onRefreshAll={loadAll}
-            />
-          )}
-          {page === "processing" && <ProcessingPage lastProcessingEvent={lastProcessingEvent} liveUploadEvent={liveUploadEvent} />}
-          {page === "schemas" && <SchemaDesignerPage schemas={schemas} onRefresh={loadAll} />}
-          {page === "storage" && (
-            <StoragePage
-              storageConfig={storageConfig}
-              onRefreshStorage={loadAll}
-              liveUploadEvent={liveUploadEvent}
-            />
-          )}
-          {page === "audit" && <AuditPage lastCommandEvent={lastCommandEvent} />}
+          <PageErrorBoundary resetKey={page}>
+            {page === "dashboard" && (
+              <DashboardPage
+                summary={summary}
+                devices={devices}
+                activityLog={activityLog}
+                loading={loadingInitial}
+                onNavigate={setPage}
+                onOpenNetworks={(devId) => {
+                  setNetworkTargetDevice(devId);
+                  setPage("networks");
+                }}
+              />
+            )}
+            {page === "devices" && (
+              <DevicesPage
+                devices={devices}
+                onRefresh={loadAll}
+                onOpenNetworks={(devId) => {
+                  setNetworkTargetDevice(devId);
+                  setPage("networks");
+                }}
+              />
+            )}
+            {page === "networks" && (
+              <NetworksPage
+                devices={devices}
+                initialDeviceId={networkTargetDevice}
+                lastScanEvent={lastScanEvent}
+                lastCommandEvent={lastCommandEvent}
+              />
+            )}
+            {page === "sessions" && (
+              <SessionsPage
+                devices={devices}
+                schemas={schemas}
+                storageConfig={storageConfig}
+                liveProgress={liveProgress}
+                onRefreshAll={loadAll}
+              />
+            )}
+            {page === "processing" && <ProcessingPage lastProcessingEvent={lastProcessingEvent} liveUploadEvent={liveUploadEvent} />}
+            {page === "schemas" && <SchemaDesignerPage schemas={schemas} onRefresh={loadAll} />}
+            {page === "storage" && (
+              <StoragePage
+                storageConfig={storageConfig}
+                onRefreshStorage={loadAll}
+                liveUploadEvent={liveUploadEvent}
+              />
+            )}
+            {page === "audit" && <AuditPage lastCommandEvent={lastCommandEvent} />}
+          </PageErrorBoundary>
         </main>
       </div>
     </div>

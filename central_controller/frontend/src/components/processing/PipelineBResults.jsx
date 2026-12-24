@@ -181,6 +181,30 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
     return () => clearInterval(t);
   }, [livePlaying, liveTimes.length]);
 
+  const offlinePoints = useMemo(() => {
+    if (
+      activeStageId !== "offline_tracking" ||
+      !stageData ||
+      stageData.status === "Skipped" ||
+      stageData.status === "Failed"
+    ) {
+      return [];
+    }
+    const methods = stageData.data?.methods || {};
+    const availMethods = Object.keys(methods);
+    const curM = availMethods.includes(selectedMethod) ? selectedMethod : (availMethods[0] || "Original");
+    return methods[curM]?.points?.rows || [];
+  }, [activeStageId, stageData, selectedMethod]);
+
+  const groupedTracks = useMemo(() => {
+    const map = {};
+    for (const p of offlinePoints) {
+      if (!map[p.Track]) map[p.Track] = [];
+      map[p.Track].push({ x: p.Xs ?? p.X, y: p.Ys ?? p.Y });
+    }
+    return Object.entries(map).map(([label, points]) => ({ label, points }));
+  }, [offlinePoints]);
+
   if (!stageData) return null;
   if (stageData.status === "Skipped") {
     return <div className="alert alert-warning">تم تخطي هذه المرحلة: {stageData.reason || "غير مفعلة أو متطلب غير متاح."}</div>;
@@ -536,15 +560,6 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
     const availMethods = Object.keys(d.methods || {});
     const curM = availMethods.includes(selectedMethod) ? selectedMethod : (availMethods[0] || "Original");
     const mData = d.methods?.[curM];
-    const pts = mData?.points?.rows || [];
-    const groupedTracks = useMemo(() => {
-      const map = {};
-      for (const p of pts) {
-        if (!map[p.Track]) map[p.Track] = [];
-        map[p.Track].push({ x: p.Xs ?? p.X, y: p.Ys ?? p.Y });
-      }
-      return Object.entries(map).map(([label, points]) => ({ label, points }));
-    }, [pts]);
 
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
