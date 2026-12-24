@@ -103,10 +103,14 @@ class UploadManager:
                 and existing.expected_checksum == req.expected_checksum.lower()
             ):
                 part = self._staging_file(existing.upload_id)
-                current_size = part.stat().st_size if part.exists() else 0
-                if current_size > req.total_bytes:
+                if existing.status == "Failed":
                     part.unlink(missing_ok=True)
                     current_size = 0
+                else:
+                    current_size = part.stat().st_size if part.exists() else 0
+                    if current_size > req.total_bytes:
+                        part.unlink(missing_ok=True)
+                        current_size = 0
                 existing.status = "Uploading"
                 existing.attempts += 1
                 existing.uploaded_bytes = current_size
@@ -166,6 +170,11 @@ class UploadManager:
         return resp
 
     async def complete_upload(self, device_id: str, upload_id: str) -> UploadResponse:
+        failure_resp: Optional[UploadResponse] = None
+        failure_activity_msg: Optional[str] = None
+        failure_error: Optional[str] = None
+        remove_part_path: Optional[Path] = None
+
         with self.db_manager.session() as db:
             row = self.repo.get(db, upload_id)
             if not row or row.device_id != device_id:
@@ -178,57 +187,67 @@ class UploadManager:
                 row.status = "Failed"
                 row.error_message = "Staging file missing"
                 db.flush()
-                failed_resp = self._to_response(row)
-                await self.ws_manager.broadcast("upload_updated", failed_resp.model_dump(mode="json"))
+                failure_resp = self._to_response(row)
+                failure_activity_msg = (
+                    f"Upload failed for '{row.filename}' from '{device_id}': staging file missing."
+                )
+                failure_error = "Uploaded file data not found on server"
+            else:
+                sha = hashlib.sha256()
+                with open(part, "rb") as fh:
+                    while chunk := fh.read(65536):
+                        sha.update(chunk)
+                actual_checksum = sha.hexdigest().lower()
+
+                if actual_checksum != row.expected_checksum.lower():
+                    row.actual_checksum = actual_checksum
+                    row.status = "Failed"
+                    row.error_message = (
+                        f"Checksum mismatch (expected {row.expected_checksum}, got {actual_checksum})"
+                    )
+                    db.flush()
+                    failure_resp = self._to_response(row)
+                    failure_activity_msg = (
+                        f"Upload checksum failed for '{row.filename}' from '{device_id}'."
+                    )
+                    failure_error = row.error_message
+                    remove_part_path = part
+                else:
+                    sess = self.session_repo.get_session(db, row.session_id)
+                    storage_cfg = json.loads(sess.storage_config_json) if sess else {}
+                    dest_path = self.storage_manager.resolve_destination_path(
+                        storage_config=storage_cfg,
+                        session_id=row.session_id,
+                        device_id=row.device_id,
+                        recording_id=row.recording_id,
+                        filename=row.filename,
+                        file_format=row.format,
+                    )
+                    tmp_dest = dest_path.with_suffix(dest_path.suffix + ".tmp")
+                    shutil.move(str(part), str(tmp_dest))
+                    os.replace(str(tmp_dest), str(dest_path))
+
+                    row.actual_checksum = actual_checksum
+                    row.uploaded_bytes = dest_path.stat().st_size
+                    row.status = "Completed"
+                    row.destination_path = str(dest_path)
+                    row.error_message = None
+                    row.completed_at = datetime.now(timezone.utc)
+                    db.flush()
+                    resp = self._to_response(row)
+
+        if failure_error is not None:
+            if remove_part_path is not None:
+                remove_part_path.unlink(missing_ok=True)
+            if failure_resp is not None:
+                await self.ws_manager.broadcast("upload_updated", failure_resp.model_dump(mode="json"))
+            if failure_activity_msg is not None:
                 await self.ws_manager.emit_activity(
                     "upload_failed",
-                    f"Upload failed for '{row.filename}' from '{device_id}': staging file missing.",
+                    failure_activity_msg,
                     device_id=device_id,
                 )
-                raise ValueError("Uploaded file data not found on server")
-
-            sha = hashlib.sha256()
-            with open(part, "rb") as fh:
-                while chunk := fh.read(65536):
-                    sha.update(chunk)
-            actual_checksum = sha.hexdigest().lower()
-
-            if actual_checksum != row.expected_checksum.lower():
-                row.actual_checksum = actual_checksum
-                row.status = "Failed"
-                row.error_message = f"Checksum mismatch (expected {row.expected_checksum}, got {actual_checksum})"
-                db.flush()
-                failed_resp = self._to_response(row)
-                await self.ws_manager.broadcast("upload_updated", failed_resp.model_dump(mode="json"))
-                await self.ws_manager.emit_activity(
-                    "upload_failed",
-                    f"Upload checksum failed for '{row.filename}' from '{device_id}'.",
-                    device_id=device_id,
-                )
-                raise ValueError(row.error_message)
-
-            sess = self.session_repo.get_session(db, row.session_id)
-            storage_cfg = json.loads(sess.storage_config_json) if sess else {}
-            dest_path = self.storage_manager.resolve_destination_path(
-                storage_config=storage_cfg,
-                session_id=row.session_id,
-                device_id=row.device_id,
-                recording_id=row.recording_id,
-                filename=row.filename,
-                file_format=row.format,
-            )
-            tmp_dest = dest_path.with_suffix(dest_path.suffix + ".tmp")
-            shutil.move(str(part), str(tmp_dest))
-            os.replace(str(tmp_dest), str(dest_path))
-
-            row.actual_checksum = actual_checksum
-            row.uploaded_bytes = dest_path.stat().st_size
-            row.status = "Completed"
-            row.destination_path = str(dest_path)
-            row.error_message = None
-            row.completed_at = datetime.now(timezone.utc)
-            db.flush()
-            resp = self._to_response(row)
+            raise ValueError(failure_error)
 
         await self.ws_manager.broadcast("upload_updated", resp.model_dump(mode="json"))
         await self.ws_manager.emit_activity(
