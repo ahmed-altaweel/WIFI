@@ -1,0 +1,15 @@
+# Mosquitto ACL for Vision Through WiFi
+# Controller service account has full access to all device topics
+user vtw_controller
+topic readwrite vtw/devices/#
+
+# Per-receiver ACL pattern: %u is the username, %c is the clientid.
+# When provisioning receivers in Mosquitto, set clientid = device_id and username = device_<device_id>
+# Or add explicit per-device sections below:
+pattern read vtw/devices/%c/command
+pattern write vtw/devices/%c/register
+pattern write vtw/devices/%c/heartbeat
+pattern write vtw/devices/%c/status
+pattern write vtw/devices/%c/scan_results
+pattern write vtw/devices/%c/ack
+pattern write vtw/devices/%c/events

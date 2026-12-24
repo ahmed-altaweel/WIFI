@@ -1,0 +1,269 @@
+"""Top-level ReceiverAgent class orchestrating scanning, recording, heartbeats, and uploads."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from agent.communication_client import CommunicationClient
+from agent.config import AgentConfig
+from agent.device_info import DeviceInfo
+from agent.file_uploader import FileUploader
+from agent.local_storage import LocalStorageManager
+from agent.network_scanner import NetworkScanner, WiFiScannerAdapter
+from agent.recording_manager import RecordingManager
+from agent.wifi_reader import WiFiReader
+
+logger = logging.getLogger("vtw.agent")
+
+
+class ReceiverAgent:
+    """Autonomous Wi-Fi receiver agent communicating exclusively with the Central Controller."""
+
+    def __init__(self, config: AgentConfig, scanner_adapter: Optional[WiFiScannerAdapter] = None):
+        self.config = config
+        self.device_info = DeviceInfo(
+            device_id=config.device_id,
+            controller_url=config.controller_url,
+            ntp_server=config.ntp_server,
+            local_data_dir=config.local_data_dir,
+        )
+        self.scanner = NetworkScanner(
+            preferred_interface=config.preferred_interface,
+            adapter=scanner_adapter,
+        )
+        self.wifi_reader = WiFiReader(self.scanner, self.device_info.synchronized_now)
+        self.storage = LocalStorageManager(config.local_data_dir)
+        self._stop_event = threading.Event()
+        self._stop_lock = threading.Lock()
+        self._stopped = False
+        self._hb_thread: Optional[threading.Thread] = None
+        self._scanning = False
+        self._upload_status: Optional[str] = None
+        self.remote_disconnected = False
+        self.remote_disconnect_reason: Optional[str] = None
+        self._last_metrics: Dict[str, Any] = {}
+        self._cached_ip: str = self.device_info.get_ip_address(config.controller_url)
+
+        self.uploader = FileUploader(
+            config=config,
+            storage=self.storage,
+            on_status_change=self._handle_upload_status,
+        )
+        self.comm = CommunicationClient(
+            config=config,
+            on_command=self._handle_command,
+            on_connected=self._on_mqtt_connected,
+        )
+        self.recording_manager = RecordingManager(
+            device_id=config.device_id,
+            wifi_reader=self.wifi_reader,
+            storage=self.storage,
+            uploader=self.uploader,
+            time_provider=self.device_info.synchronized_now,
+            publish_event=lambda ch, p: self.comm.publish(ch, p),
+        )
+
+    def start(self) -> None:
+        logger.info("Starting ReceiverAgent '%s' (adapter=%s)", self.config.device_id, self.scanner.adapter_name())
+        self._stopped = False
+        self.remote_disconnected = False
+        self.remote_disconnect_reason = None
+        self.device_info.sync_clock()
+        self.uploader.start()
+        self.comm.start()
+
+        self._stop_event.clear()
+        self._hb_thread = threading.Thread(target=self._heartbeat_loop, name="vtw-heartbeat", daemon=True)
+        self._hb_thread.start()
+
+    def stop(self) -> None:
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._stopped = True
+        logger.info("Stopping ReceiverAgent '%s'...", self.config.device_id)
+        self._stop_event.set()
+        self.recording_manager.stop_recording()
+        self.uploader.stop()
+        self.comm.stop()
+        if self._hb_thread and self._hb_thread is not threading.current_thread():
+            self._hb_thread.join(timeout=3.0)
+
+    def wait_forever(self) -> None:
+        while not self._stop_event.is_set():
+            self._stop_event.wait(timeout=1.0)
+
+    def retry_uploads_now(self) -> int:
+        return self.uploader.retry_now()
+
+    def get_ui_snapshot(self) -> Dict[str, Any]:
+        """Return a thread-safe operational snapshot for the desktop GUI."""
+        metrics = self._last_metrics or self.device_info.collect_metrics()
+        rec = self.recording_manager.get_status_snapshot()
+        upl = self.uploader.get_status_snapshot()
+        return {
+            "device_id": self.config.device_id,
+            "ip_address": self._cached_ip,
+            "adapter_name": self.scanner.adapter_name(),
+            "mac_address": self.scanner.mac_address(),
+            "clock_source": self.device_info.clock_source,
+            "clock_offset_seconds": self.device_info.clock_offset_seconds,
+            "mqtt_connected": self.comm.is_connected,
+            "mqtt_last_error": self.comm.last_error,
+            "mqtt_reconnect_count": self.comm.reconnect_count,
+            "status": self._current_status(),
+            "scanning": self._scanning,
+            "stopped": self._stopped or self._stop_event.is_set(),
+            "remote_disconnected": self.remote_disconnected,
+            "remote_disconnect_reason": self.remote_disconnect_reason,
+            "metrics": metrics,
+            "recording": rec,
+            "upload": upl,
+        }
+
+    def _current_status(self) -> str:
+        if self.recording_manager.status in ("Configuring", "Recording", "Stopping", "Error"):
+            return self.recording_manager.status
+        if self._scanning:
+            return "Scanning"
+        if self.uploader.is_uploading:
+            return "Uploading"
+        if self._upload_status == "Upload Complete":
+            return "Upload Complete"
+        return "Idle"
+
+    def _on_mqtt_connected(self) -> None:
+        reg_payload = self.device_info.collect_registration_info(
+            adapter_name=self.scanner.adapter_name(),
+            mac_address=self.scanner.mac_address(),
+        )
+        self.comm.publish("register", reg_payload)
+
+    def _handle_upload_status(self, state: str, details: Dict[str, Any]) -> None:
+        self._upload_status = state
+        if state == "Error":
+            self.comm.publish("events", {"event": "error", **details})
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop_event.is_set():
+            self._cached_ip = self.device_info.get_ip_address(self.config.controller_url)
+            metrics = self.device_info.collect_metrics()
+            metrics.update(self.recording_manager.get_metrics())
+            self._last_metrics = dict(metrics)
+            if self.comm.is_connected:
+                status = self._current_status()
+                hb_payload: Dict[str, Any] = {
+                    "status": status,
+                    "recording_status": self.recording_manager.status,
+                    "metrics": metrics,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+                if status == "Error" and self.recording_manager.last_error:
+                    hb_payload["last_error"] = self.recording_manager.last_error
+                self.comm.publish("heartbeat", hb_payload)
+            self._stop_event.wait(timeout=self.config.heartbeat_interval_seconds)
+
+    def _handle_command(self, cmd: Dict[str, Any]) -> None:
+        cmd_id = cmd.get("command_id")
+        action = cmd.get("action")
+        payload = cmd.get("payload") or {}
+        logger.info("Received command %s (%s)", action, cmd_id)
+
+        if cmd_id:
+            self.comm.publish("ack", {"command_id": cmd_id, "status": "acknowledged"})
+
+        try:
+            if action == "refresh_info":
+                self.device_info.sync_clock()
+                self._on_mqtt_connected()
+                if cmd_id:
+                    self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
+
+            elif action == "scan_networks":
+                threading.Thread(
+                    target=self._execute_scan_command,
+                    args=(cmd_id,),
+                    name="vtw-scan",
+                    daemon=True,
+                ).start()
+
+            elif action == "start_recording":
+                res = self.recording_manager.start_recording(payload)
+                if cmd_id:
+                    self.comm.publish(
+                        "ack",
+                        {
+                            "command_id": cmd_id,
+                            "status": "executed",
+                            "recording_id": res.get("recording_id"),
+                        },
+                    )
+
+            elif action == "stop_recording":
+                self.recording_manager.stop_recording(
+                    session_id=payload.get("session_id"),
+                    recording_id=payload.get("recording_id"),
+                )
+                if cmd_id:
+                    self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
+
+            elif action == "disconnect":
+                reason = str(payload.get("reason") or "Disconnected by Central Controller")
+                self.remote_disconnected = True
+                self.remote_disconnect_reason = reason
+                if cmd_id:
+                    self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
+                self._stop_event.set()
+                threading.Thread(target=self.stop, name="vtw-remote-disconnect", daemon=True).start()
+
+            else:
+                raise ValueError(f"Unsupported command action '{action}'")
+
+        except Exception as exc:
+            logger.error("Command %s failed: %s", action, exc)
+            if cmd_id:
+                self.comm.publish(
+                    "ack",
+                    {
+                        "command_id": cmd_id,
+                        "status": "failed",
+                        "error": str(exc),
+                        "recording_id": payload.get("recording_id"),
+                    },
+                )
+
+    def _execute_scan_command(self, cmd_id: Optional[str]) -> None:
+        self._scanning = True
+        try:
+            scan_id, observations = self.scanner.discover_networks(scan_wait=0.5)
+            self.comm.publish(
+                "scan_results",
+                {
+                    "scan_id": scan_id,
+                    "timestamp": self.device_info.synchronized_now().isoformat(),
+                    "networks": [
+                        {
+                            "ssid": o.ssid,
+                            "bssid": o.bssid,
+                            "rssi_dbm": o.rssi_dbm,
+                            "frequency_mhz": o.frequency_mhz,
+                            "channel": o.channel,
+                            "band": o.band,
+                            "security": o.security,
+                        }
+                        for o in observations
+                    ],
+                },
+            )
+            if cmd_id:
+                self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
+        except Exception as exc:
+            logger.error("Network scan failed: %s", exc)
+            if cmd_id:
+                self.comm.publish("ack", {"command_id": cmd_id, "status": "failed", "error": str(exc)})
+            self.comm.publish("events", {"event": "error", "error": f"Wi-Fi scan failed: {exc}"})
+        finally:
+            self._scanning = False

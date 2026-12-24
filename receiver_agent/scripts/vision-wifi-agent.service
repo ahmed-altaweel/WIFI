@@ -1,0 +1,16 @@
+[Unit]
+Description=Vision Through WiFi Standalone Receiver Agent
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/vision-through-wifi-receiver
+ExecStart=/opt/vision-through-wifi-receiver/.venv/bin/python /opt/vision-through-wifi-receiver/main.py --config /opt/vision-through-wifi-receiver/agent_config.json
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

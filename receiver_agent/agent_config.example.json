@@ -1,0 +1,16 @@
+{
+  "device_id": "rx-01",
+  "device_token": "PASTE_PROVISIONED_DEVICE_TOKEN_HERE",
+  "mqtt_username": "device_rx-01",
+  "mqtt_password": "PASTE_PROVISIONED_DEVICE_TOKEN_HERE",
+  "mqtt_host": "192.168.1.100",
+  "mqtt_port": 1883,
+  "controller_url": "http://192.168.1.100:8000",
+  "local_data_dir": "ReceiverData",
+  "heartbeat_interval_seconds": 5.0,
+  "upload_chunk_size": 524288,
+  "ntp_server": "pool.ntp.org",
+  "preferred_interface": null,
+  "delete_local_after_upload": false,
+  "log_level": "INFO"
+}

@@ -1,0 +1,1064 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Edit3,
+  History,
+  Play,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+  Square,
+} from "lucide-react";
+import { apiRequest } from "../api/client";
+import { AlertBanner } from "../components/AlertBanner";
+import { EmptyState } from "../components/EmptyState";
+import { Modal } from "../components/Modal";
+import { StatusBadge } from "../components/StatusBadge";
+import { useNotice } from "../hooks/useNotice";
+import { formatDateTime, formatTime, toLocalDateTimeInput } from "../utils/formatters";
+
+const TEMPLATE_LABELS = {
+  template_a: "قالب أ: معرف الجلسة / معرف الاستقبال / الملف",
+  template_b: "قالب ب: معرف الجلسة / معرف الاستقبال / معرف التسجيل / الملف",
+  template_c: "قالب ج: معرف الجلسة / معرف الاستقبال / التاريخ / الملف",
+};
+
+const ACTIVE_REC_STATUSES = new Set(["Configuring", "Scheduled", "Recording", "Stopping"]);
+
+export function SessionsPage({ devices, schemas, storageConfig, liveProgress, onRefreshAll }) {
+  const [sessions, setSessions] = useState([]);
+  const [sessionSearch, setSessionSearch] = useState("");
+  const [selectedSessionId, setSelectedSessionId] = useState("");
+  const [recordings, setRecordings] = useState([]);
+  const [validation, setValidation] = useState(null);
+  const [showEditor, setShowEditor] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [modalError, setModalError] = useState("");
+  const [busyAction, setBusyAction] = useState("");
+  const [savingSession, setSavingSession] = useState(false);
+  const { notice, clearNotice, showError, showSuccess, showInfo } = useNotice();
+
+  // Session form state
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [selectedReceivers, setSelectedReceivers] = useState([]);
+  const [deviceNetworks, setDeviceNetworks] = useState({});
+  const [networkSelections, setNetworkSelections] = useState({});
+  const [schemaId, setSchemaId] = useState("");
+  const [outputFormats, setOutputFormats] = useState(["CSV"]);
+  const [scanInterval, setScanInterval] = useState(0.5);
+  const [scanWait, setScanWait] = useState(0.5);
+  const [durationSeconds, setDurationSeconds] = useState("");
+  const [autoStop, setAutoStop] = useState(true);
+  const [recordMissing, setRecordMissing] = useState(true);
+  const [scheduledStart, setScheduledStart] = useState("");
+  const [destRoot, setDestRoot] = useState("");
+  const [dirTemplate, setDirTemplate] = useState("template_b");
+  const [sessionFolder, setSessionFolder] = useState("");
+  const [filenamePattern, setFilenamePattern] = useState("RSSI_{receiver_id}_{recording_id}");
+
+  const loadSessions = useCallback(
+    async ({ preserveNotice = false } = {}) => {
+      try {
+        const list = await apiRequest("/api/sessions");
+        setSessions(list);
+        setSelectedSessionId((prev) => (!prev && list.length > 0 ? list[0].session_id : prev));
+        if (!preserveNotice) clearNotice();
+      } catch (err) {
+        showError(err.message);
+      }
+    },
+    [clearNotice, showError]
+  );
+
+  const loadRecordings = useCallback(async (sessId) => {
+    if (!sessId) return;
+    try {
+      const recs = await apiRequest(`/api/sessions/${sessId}/recordings`);
+      setRecordings(recs);
+    } catch {
+      setRecordings([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSessions({ preserveNotice: true });
+  }, [loadSessions]);
+
+  useEffect(() => {
+    if (selectedSessionId) {
+      loadRecordings(selectedSessionId);
+      setValidation(null);
+    }
+  }, [selectedSessionId, loadRecordings]);
+
+  useEffect(() => {
+    if (!liveProgress) return;
+
+    if (liveProgress._event === "recording_progress") {
+      if (liveProgress.session_id !== selectedSessionId) return;
+      setRecordings((prev) => {
+        const idx = prev.findIndex((r) => r.recording_id === liveProgress.recording_id);
+        if (idx === -1) {
+          loadRecordings(selectedSessionId);
+          return prev;
+        }
+        const next = [...prev];
+        next[idx] = {
+          ...next[idx],
+          status: "Recording",
+          measurement_count: liveProgress.measurement_count ?? next[idx].measurement_count,
+          last_rssi_dbm: liveProgress.last_rssi_dbm ?? next[idx].last_rssi_dbm,
+          last_reading_at: liveProgress.last_reading_at ?? next[idx].last_reading_at,
+        };
+        return next;
+      });
+      return;
+    }
+
+    if (liveProgress._event === "session_updated" || liveProgress._event === "recording_updated") {
+      loadSessions({ preserveNotice: true });
+      if (liveProgress.session_id === selectedSessionId) {
+        loadRecordings(selectedSessionId);
+      }
+    }
+  }, [liveProgress, selectedSessionId, loadRecordings, loadSessions]);
+
+  const loadNetworksForDevices = async (devIds) => {
+    const map = { ...deviceNetworks };
+    await Promise.all(
+      devIds.map(async (id) => {
+        if (!map[id]) {
+          try {
+            map[id] = await apiRequest(`/api/devices/${id}/networks`);
+          } catch {
+            map[id] = [];
+          }
+        }
+      })
+    );
+    setDeviceNetworks(map);
+    return map;
+  };
+
+  const openCreateModal = async () => {
+    clearNotice();
+    setModalError("");
+    setEditingId(null);
+    setName(`تجربة ${formatTime(new Date().toISOString())}`);
+    setDescription("");
+    const enabledIds = devices.filter((d) => d.enabled).map((d) => d.device_id);
+    setSelectedReceivers(enabledIds);
+    setSchemaId(schemas[0]?.schema_id || "");
+    setOutputFormats(schemas[0]?.output_formats || ["CSV"]);
+    setScanInterval(0.5);
+    setScanWait(0.5);
+    setDurationSeconds("");
+    setAutoStop(true);
+    setRecordMissing(true);
+    setScheduledStart("");
+    setDestRoot(storageConfig?.default_root || "");
+    setDirTemplate("template_b");
+    setSessionFolder("");
+    setFilenamePattern("RSSI_{receiver_id}_{recording_id}");
+
+    const netsMap = await loadNetworksForDevices(devices.map((d) => d.device_id));
+    const initSel = {};
+    for (const id of enabledIds) {
+      initSel[id] = (netsMap[id] || [])
+        .filter((n) => n.selected)
+        .map((n) => ({ bssid: n.bssid, ssid: n.ssid, transmitter_id: n.transmitter_id }));
+    }
+    setNetworkSelections(initSel);
+    setShowEditor(true);
+  };
+
+  const openEditModal = async (sess) => {
+    clearNotice();
+    setModalError("");
+    setEditingId(sess.session_id);
+    setName(sess.name);
+    setDescription(sess.description || "");
+    setSelectedReceivers(sess.selected_receivers || []);
+    setNetworkSelections(sess.network_selections || {});
+    setSchemaId(sess.schema_id);
+    setOutputFormats(sess.output_formats || ["CSV"]);
+    const rc = sess.recording_config || {};
+    setScanInterval(rc.scan_interval_seconds ?? 0.5);
+    setScanWait(rc.scan_wait_seconds ?? 0.5);
+    setDurationSeconds(rc.duration_seconds ?? "");
+    setAutoStop(rc.auto_stop ?? true);
+    setRecordMissing(rc.record_missing_networks ?? true);
+    setScheduledStart(toLocalDateTimeInput(rc.scheduled_start_at));
+    const sc = sess.storage_config || {};
+    setDestRoot(sc.destination_root || storageConfig?.default_root || "");
+    setDirTemplate(sc.directory_template || "template_b");
+    setSessionFolder(sc.session_folder_name || "");
+    setFilenamePattern(sc.filename_pattern || "RSSI_{receiver_id}_{recording_id}");
+
+    await loadNetworksForDevices(devices.map((d) => d.device_id));
+    setShowEditor(true);
+  };
+
+  const toggleReceiver = async (devId) => {
+    if (selectedReceivers.includes(devId)) {
+      setSelectedReceivers((prev) => prev.filter((id) => id !== devId));
+    } else {
+      setSelectedReceivers((prev) => [...prev, devId]);
+      const netsMap = await loadNetworksForDevices([devId]);
+      if (!networkSelections[devId]) {
+        setNetworkSelections((prev) => ({
+          ...prev,
+          [devId]: (netsMap[devId] || [])
+            .filter((n) => n.selected)
+            .map((n) => ({ bssid: n.bssid, ssid: n.ssid, transmitter_id: n.transmitter_id })),
+        }));
+      }
+    }
+  };
+
+  const toggleSessionNetwork = (devId, net) => {
+    setNetworkSelections((prev) => {
+      const current = prev[devId] || [];
+      const exists = current.some((x) => x.bssid === net.bssid);
+      const next = exists
+        ? current.filter((x) => x.bssid !== net.bssid)
+        : [...current, { bssid: net.bssid, ssid: net.ssid, transmitter_id: net.transmitter_id }];
+      return { ...prev, [devId]: next };
+    });
+  };
+
+  const applySavedDeviceSelections = (devId) => {
+    const nets = deviceNetworks[devId] || [];
+    setNetworkSelections((prev) => ({
+      ...prev,
+      [devId]: nets
+        .filter((n) => n.selected)
+        .map((n) => ({ bssid: n.bssid, ssid: n.ssid, transmitter_id: n.transmitter_id })),
+    }));
+  };
+
+  const toggleFormat = (fmt) => {
+    setOutputFormats((prev) =>
+      prev.includes(fmt) ? (prev.length > 1 ? prev.filter((f) => f !== fmt) : prev) : [...prev, fmt]
+    );
+  };
+
+  const handleSaveSession = async (e) => {
+    e.preventDefault();
+    setModalError("");
+    clearNotice();
+    setSavingSession(true);
+    const payload = {
+      name: name.trim(),
+      description,
+      selected_receivers: selectedReceivers,
+      network_selections: networkSelections,
+      schema_id: schemaId,
+      output_formats: outputFormats,
+      recording_config: {
+        scan_interval_seconds: Number(scanInterval),
+        scan_wait_seconds: Number(scanWait),
+        duration_seconds: durationSeconds ? Number(durationSeconds) : null,
+        auto_stop: Boolean(autoStop),
+        record_missing_networks: Boolean(recordMissing),
+        scheduled_start_at: scheduledStart ? new Date(scheduledStart).toISOString() : null,
+      },
+      storage_config: {
+        destination_root: destRoot || null,
+        directory_template: dirTemplate,
+        session_folder_name: sessionFolder.trim() || null,
+        filename_pattern: filenamePattern.trim() || "RSSI_{receiver_id}_{recording_id}",
+      },
+    };
+    try {
+      let saved;
+      if (editingId) {
+        saved = await apiRequest(`/api/sessions/${editingId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+      } else {
+        saved = await apiRequest("/api/sessions", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
+      setShowEditor(false);
+      setValidation(null);
+      await loadSessions({ preserveNotice: true });
+      setSelectedSessionId(saved.session_id);
+      showSuccess(`تم حفظ الجلسة «${saved.name}».`);
+    } catch (err) {
+      setModalError(err.message);
+    } finally {
+      setSavingSession(false);
+    }
+  };
+
+  const fetchValidation = async () => {
+    if (!selectedSessionId) return;
+    try {
+      const res = await apiRequest(`/api/sessions/${selectedSessionId}/validate`, { method: "POST" });
+      setValidation(res);
+    } catch {
+      // Keep main error if validation request itself failed
+    }
+  };
+
+  const handleValidate = async () => {
+    if (!selectedSessionId) return;
+    clearNotice();
+    setBusyAction("validate");
+    try {
+      const res = await apiRequest(`/api/sessions/${selectedSessionId}/validate`, { method: "POST" });
+      setValidation(res);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleStart = async (deviceIds = null, excludeOffline = false) => {
+    if (!selectedSessionId) return;
+    clearNotice();
+    setBusyAction(deviceIds ? `start:${deviceIds.join(",")}` : "start_all");
+    try {
+      const res = await apiRequest(`/api/sessions/${selectedSessionId}/start`, {
+        method: "POST",
+        body: JSON.stringify({ device_ids: deviceIds, exclude_offline: excludeOffline }),
+      });
+      setValidation(null);
+      showSuccess(`تم إرسال أمر بدء التسجيل إلى ${res.recordings?.length || 0} جهاز استقبال.`);
+      loadSessions({ preserveNotice: true });
+      loadRecordings(selectedSessionId);
+      onRefreshAll();
+    } catch (err) {
+      showError(err.message);
+      fetchValidation();
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleStop = async (deviceIds = null) => {
+    if (!selectedSessionId) return;
+    clearNotice();
+    setBusyAction(deviceIds ? `stop:${deviceIds.join(",")}` : "stop_all");
+    try {
+      await apiRequest(`/api/sessions/${selectedSessionId}/stop`, {
+        method: "POST",
+        body: JSON.stringify({ device_ids: deviceIds }),
+      });
+      setValidation(null);
+      showInfo("تم إرسال أمر إيقاف التسجيل.");
+      loadSessions({ preserveNotice: true });
+      loadRecordings(selectedSessionId);
+      onRefreshAll();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleRefreshSession = async () => {
+    if (!selectedSessionId) return;
+    clearNotice();
+    setBusyAction("refresh");
+    try {
+      await Promise.all([loadSessions({ preserveNotice: true }), loadRecordings(selectedSessionId)]);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const filteredSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) => s.name.toLowerCase().includes(q) || s.session_id.toLowerCase().includes(q)
+    );
+  }, [sessions, sessionSearch]);
+
+  const currentSession = sessions.find((s) => s.session_id === selectedSessionId);
+
+  const latestRecordingByDevice = useMemo(() => {
+    const map = {};
+    for (const r of recordings) {
+      if (!map[r.device_id]) {
+        map[r.device_id] = r;
+      }
+    }
+    return map;
+  }, [recordings]);
+
+  const hasActiveRecordings = useMemo(
+    () => recordings.some((r) => ACTIVE_REC_STATUSES.has(r.status)),
+    [recordings]
+  );
+
+  const totalMeasurements = useMemo(
+    () => Object.values(latestRecordingByDevice).reduce((acc, r) => acc + (r.measurement_count || 0), 0),
+    [latestRecordingByDevice]
+  );
+
+  const storagePathPreview = useMemo(() => {
+    const folder = sessionFolder.trim() || "{session_id}";
+    const stem = filenamePattern.trim() || "RSSI_{receiver_id}_{recording_id}";
+    const ext = (outputFormats[0] || "CSV").toLowerCase();
+    if (dirTemplate === "template_a") return `${folder}/rx-01/${stem}.${ext}`;
+    if (dirTemplate === "template_c") return `${folder}/rx-01/YYYY-MM-DD/${stem}.${ext}`;
+    return `${folder}/rx-01/rec-xxxx/${stem}.${ext}`;
+  }, [sessionFolder, filenamePattern, dirTemplate, outputFormats]);
+
+  return (
+    <>
+      <div className="split-layout">
+        <div className="card">
+          <div className="card-header">
+            <h3 className="card-title">
+              <Radio size={16} /> جلسات التسجيل
+            </h3>
+            <button type="button" className="btn btn-primary btn-sm" onClick={openCreateModal}>
+              <Plus size={14} /> جلسة جديدة
+            </button>
+          </div>
+
+          {sessions.length > 0 && (
+            <div className="search-box" style={{ maxWidth: "none", marginBottom: 10 }}>
+              <Search size={14} className="search-box-icon" />
+              <input
+                className="input"
+                placeholder="بحث عن جلسة..."
+                value={sessionSearch}
+                onChange={(e) => setSessionSearch(e.target.value)}
+              />
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 540, overflowY: "auto" }}>
+            {sessions.length === 0 ? (
+              <EmptyState
+                compact
+                icon={Radio}
+                title="لا توجد جلسات تسجيل بعد"
+                description="أنشئ جلسة جديدة لاختيار أجهزة الاستقبال والشبكات وبدء تسجيل قياسات RSSI."
+              />
+            ) : filteredSessions.length === 0 ? (
+              <EmptyState compact icon={Search} title="لا توجد جلسات مطابقة" />
+            ) : (
+              filteredSessions.map((s) => (
+                <button
+                  key={s.session_id}
+                  type="button"
+                  onClick={() => {
+                    clearNotice();
+                    setSelectedSessionId(s.session_id);
+                  }}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 8,
+                    border: `1px solid ${s.session_id === selectedSessionId ? "var(--accent)" : "var(--border-color)"}`,
+                    background: s.session_id === selectedSessionId ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                    cursor: "pointer",
+                    textAlign: "start",
+                    width: "100%",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <strong style={{ fontSize: 13.5 }}>{s.name}</strong>
+                    <StatusBadge status={s.status} />
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
+                    <span className="mono">{s.session_id}</span> • {s.selected_receivers.length} أجهزة •{" "}
+                    <span className="mono">v{s.schema_version}</span>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="card">
+          {!currentSession ? (
+            <EmptyState
+              icon={Radio}
+              title="اختر جلسة أو أنشئ جلسة جديدة"
+              description="من هنا يمكنك فحص جاهزية الأجهزة، بدء التسجيل المتزامن، ومراقبة عدد القياسات وآخر RSSI مباشرة."
+              action={
+                <button type="button" className="btn btn-primary" onClick={openCreateModal}>
+                  <Plus size={15} /> إنشاء جلسة جديدة
+                </button>
+              }
+            />
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <h3 className="card-title">{currentSession.name}</h3>
+                    <StatusBadge status={currentSession.status} />
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 3 }}>
+                    <span className="mono">{currentSession.session_id}</span> • البنية:{" "}
+                    <span className="mono">
+                      {currentSession.schema_id} (v{currentSession.schema_version})
+                    </span>{" "}
+                    • الصيغ: <span className="mono">{currentSession.output_formats.join(", ")}</span>
+                  </div>
+                  {currentSession.description && (
+                    <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 4 }}>
+                      {currentSession.description}
+                    </div>
+                  )}
+                </div>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={currentSession.status === "Recording" || hasActiveRecordings}
+                    onClick={() => openEditModal(currentSession)}
+                  >
+                    <Edit3 size={13} /> تعديل
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busyAction === "validate"}
+                    onClick={handleValidate}
+                  >
+                    <CheckCircle2 size={13} /> {busyAction === "validate" ? "جاري الفحص..." : "فحص الجاهزية"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-success"
+                    disabled={busyAction === "start_all"}
+                    onClick={() => handleStart(null, false)}
+                  >
+                    <Play size={13} /> {busyAction === "start_all" ? "جاري البدء..." : "بدء الكل المحدد"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    disabled={!hasActiveRecordings || busyAction === "stop_all"}
+                    onClick={() => handleStop(null)}
+                  >
+                    <Square size={13} /> {busyAction === "stop_all" ? "جاري الإيقاف..." : "إيقاف الكل المحدد"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    title="تحديث حالة التسجيل"
+                    disabled={busyAction === "refresh"}
+                    onClick={handleRefreshSession}
+                  >
+                    <RefreshCw size={13} className={busyAction === "refresh" ? "spin" : ""} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="kv-grid">
+                <div className="kv-item">
+                  <div className="kv-label">فاصل المسح / الانتظار</div>
+                  <div className="kv-value mono">
+                    {currentSession.recording_config?.scan_interval_seconds ?? 0.5}s /{" "}
+                    {currentSession.recording_config?.scan_wait_seconds ?? 0.5}s
+                  </div>
+                </div>
+                <div className="kv-item">
+                  <div className="kv-label">المدة المحددة</div>
+                  <div className="kv-value mono">
+                    {currentSession.recording_config?.duration_seconds
+                      ? `${currentSession.recording_config.duration_seconds}s`
+                      : "مستمر حتى الإيقاف"}
+                  </div>
+                </div>
+                <div className="kv-item">
+                  <div className="kv-label">إجمالي العينات (آخر تشغيل)</div>
+                  <div className="kv-value mono">{totalMeasurements}</div>
+                </div>
+                <div className="kv-item">
+                  <div className="kv-label">تاريخ الإنشاء / البدء المجدول</div>
+                  <div className="kv-value mono" style={{ fontSize: 12 }}>
+                    {currentSession.scheduled_start_at ? (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <Clock size={12} /> {formatDateTime(currentSession.scheduled_start_at)}
+                      </span>
+                    ) : (
+                      formatDateTime(currentSession.created_at)
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <AlertBanner notice={notice} onClose={clearNotice} />
+
+              {validation && (
+                <div
+                  className={`alert ${validation.valid ? "alert-success" : "alert-warning"}`}
+                  style={{ flexDirection: "column" }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 8 }}>
+                    <div style={{ fontWeight: 600 }}>
+                      {validation.valid
+                        ? "تم اجتياز فحص الجاهزية قبل البدء بنجاح."
+                        : "اكتشف فحص الجاهزية الملاحظات التالية:"}
+                    </div>
+                    <button
+                      type="button"
+                      className="alert-close"
+                      onClick={() => setValidation(null)}
+                      aria-label="إغلاق"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  {validation.issues.map((iss, idx) => (
+                    <div key={idx} style={{ fontSize: 12.5 }}>
+                      [{iss.severity === "error" ? "خطأ" : "تنبيه"}] {iss.device_id ? `${iss.device_id}: ` : ""}
+                      {iss.message}
+                    </div>
+                  ))}
+                  {validation.offline_devices.length > 0 && (
+                    <div style={{ marginTop: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => handleStart(null, true)}
+                      >
+                        <AlertTriangle size={13} /> استبعاد غير المتصلة ({validation.offline_devices.join("، ")}) والبدء بالمتصلة فقط
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <div className="field-label" style={{ marginBottom: 8 }}>
+                  أجهزة الاستقبال المشاركة ({currentSession.selected_receivers.length})
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>جهاز الاستقبال</th>
+                        <th>الشبكات المختارة</th>
+                        <th>آخر تسجيل</th>
+                        <th>الحالة</th>
+                        <th>عدد القياسات</th>
+                        <th>آخر RSSI</th>
+                        <th>التحكم</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {currentSession.selected_receivers.map((devId) => {
+                        const dev = devices.find((d) => d.device_id === devId);
+                        const targets = currentSession.network_selections?.[devId] || [];
+                        const rec = latestRecordingByDevice[devId];
+                        const isRecActive = rec && ACTIVE_REC_STATUSES.has(rec.status);
+                        return (
+                          <tr key={devId}>
+                            <td>
+                              <div className="mono" style={{ fontWeight: 600, marginBottom: 3 }}>
+                                {devId}
+                              </div>
+                              <StatusBadge status={dev?.online ? "Connected" : "Offline"} />
+                            </td>
+                            <td className="mono" style={{ fontSize: 11.5 }}>
+                              {targets.length === 0
+                                ? "لا يوجد"
+                                : targets.map((t) => `${t.transmitter_id || t.ssid || t.bssid}`).join(", ")}
+                            </td>
+                            <td className="mono" style={{ fontSize: 11.5 }}>
+                              {rec?.recording_id || "—"}
+                            </td>
+                            <td>
+                              <StatusBadge status={rec?.status || "Idle"} />
+                              {rec?.error_message && (
+                                <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 3 }}>
+                                  {rec.error_message}
+                                </div>
+                              )}
+                            </td>
+                            <td className="mono">{rec?.measurement_count ?? 0}</td>
+                            <td className="mono">
+                              {rec?.last_rssi_dbm != null ? `${rec.last_rssi_dbm} dBm` : "—"}
+                            </td>
+                            <td>
+                              <div className="row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-success"
+                                  disabled={!dev?.online || isRecActive || busyAction === `start:${devId}`}
+                                  onClick={() => handleStart([devId], false)}
+                                >
+                                  <Play size={12} /> بدء
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  disabled={!isRecActive || busyAction === `stop:${devId}`}
+                                  onClick={() => handleStop([devId])}
+                                >
+                                  <Square size={12} /> إيقاف
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {recordings.length > 0 && (
+                <div>
+                  <div className="field-label" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                    <History size={14} /> سجل التشغيلات والتسجيلات ({recordings.length})
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>معرف التسجيل</th>
+                          <th>الجهاز</th>
+                          <th>الحالة</th>
+                          <th>العينات</th>
+                          <th>بدء التسجيل</th>
+                          <th>انتهاء التسجيل</th>
+                          <th>ملاحظات</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {recordings.map((r) => (
+                          <tr key={r.recording_id}>
+                            <td className="mono" style={{ fontSize: 11.5 }}>{r.recording_id}</td>
+                            <td className="mono">{r.device_id}</td>
+                            <td><StatusBadge status={r.status} /></td>
+                            <td className="mono">{r.measurement_count}</td>
+                            <td className="mono" style={{ fontSize: 11.5 }}>
+                              {r.started_at ? formatDateTime(r.started_at) : "—"}
+                            </td>
+                            <td className="mono" style={{ fontSize: 11.5 }}>
+                              {r.stopped_at ? formatDateTime(r.stopped_at) : "—"}
+                            </td>
+                            <td style={{ color: "var(--danger)", fontSize: 11.5 }}>
+                              {r.error_message || "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {showEditor && (
+        <Modal
+          title={editingId ? "تعديل جلسة التسجيل" : "إنشاء جلسة تسجيل جديدة"}
+          onClose={() => {
+            setModalError("");
+            setShowEditor(false);
+          }}
+          maxWidth="900px"
+        >
+          <form onSubmit={handleSaveSession} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <AlertBanner type="danger" onClose={() => setModalError("")}>
+              {modalError}
+            </AlertBanner>
+
+            <div className="section-block">
+              <div className="section-title">1. البيانات الأساسية وبنية الإخراج</div>
+              <div className="form-grid">
+                <div className="field-group">
+                  <label className="field-label" htmlFor="sess-name">اسم الجلسة</label>
+                  <input
+                    id="sess-name"
+                    className="input"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="sess-schema">بنية البيانات</label>
+                  <select
+                    id="sess-schema"
+                    className="select"
+                    value={schemaId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSchemaId(nextId);
+                      const sc = schemas.find((item) => item.schema_id === nextId);
+                      if (sc?.output_formats?.length && !editingId) {
+                        setOutputFormats([...sc.output_formats]);
+                      }
+                    }}
+                    required
+                  >
+                    {schemas.map((sc) => (
+                      <option key={sc.schema_id} value={sc.schema_id}>
+                        {sc.name} (v{sc.version})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="form-grid">
+                <div className="field-group">
+                  <label className="field-label" htmlFor="sess-desc">الوصف</label>
+                  <input
+                    id="sess-desc"
+                    className="input"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="ملاحظات اختيارية حول التجربة أو البيئة"
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label">صيغ الإخراج</label>
+                  <div className="row-actions" style={{ paddingTop: 6 }}>
+                    {["CSV", "JSON", "JSONL"].map((fmt) => (
+                      <label key={fmt} style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                        <input type="checkbox" checked={outputFormats.includes(fmt)} onChange={() => toggleFormat(fmt)} />
+                        <span className="mono">{fmt}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="section-block">
+              <div className="section-title">2. أجهزة الاستقبال والشبكات المستهدفة</div>
+              {devices.length === 0 ? (
+                <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
+                  لا توجد أجهزة استقبال مهيأة. أضف جهازاً من صفحة إدارة الأجهزة أولاً.
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  {devices.map((d) => {
+                    const active = selectedReceivers.includes(d.device_id);
+                    const nets = deviceNetworks[d.device_id] || [];
+                    const chosen = networkSelections[d.device_id] || [];
+                    return (
+                      <div
+                        key={d.device_id}
+                        style={{
+                          border: `1px solid ${active ? "var(--accent)" : "var(--border-color)"}`,
+                          borderRadius: 8,
+                          padding: 10,
+                          background: "var(--bg-surface)",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, cursor: "pointer" }}>
+                            <input type="checkbox" checked={active} onChange={() => toggleReceiver(d.device_id)} />
+                            <span className="mono">{d.device_id}</span>
+                            <span style={{ fontWeight: 400, color: "var(--text-muted)", fontSize: 12.5 }}>
+                              ({d.hostname || "غير مسجل"})
+                            </span>
+                          </label>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            {active && nets.some((n) => n.selected) && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => applySavedDeviceSelections(d.device_id)}
+                              >
+                                تطبيق المحدد مسبقاً
+                              </button>
+                            )}
+                            <StatusBadge status={d.online ? "Connected" : "Offline"} />
+                          </div>
+                        </div>
+                        {active && (
+                          <div style={{ marginTop: 8, paddingInlineStart: 22, display: "flex", flexWrap: "wrap", gap: 8 }}>
+                            {nets.length === 0 ? (
+                              <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                                لا توجد شبكات ممسوحة لهذا الجهاز بعد.
+                              </span>
+                            ) : (
+                              nets.map((n) => {
+                                const checked = chosen.some((c) => c.bssid === n.bssid);
+                                return (
+                                  <label
+                                    key={n.bssid}
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: 6,
+                                      fontSize: 12,
+                                      padding: "4px 8px",
+                                      borderRadius: 6,
+                                      border: "1px solid var(--border-color)",
+                                      background: checked ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleSessionNetwork(d.device_id, n)}
+                                    />
+                                    <span dir="ltr">
+                                      {n.transmitter_id ? `[${n.transmitter_id}] ` : ""}
+                                      {n.ssid || "(شبكة مخفية)"} ({n.bssid})
+                                    </span>
+                                  </label>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="section-block">
+              <div className="section-title">3. توقيت القياس والمسح</div>
+              <div className="form-grid">
+                <div className="field-group">
+                  <label className="field-label" htmlFor="sess-interval">فاصل المسح (ثانية)</label>
+                  <input
+                    id="sess-interval"
+                    className="input ltr-input"
+                    dir="ltr"
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    value={scanInterval}
+                    onChange={(e) => setScanInterval(e.target.value)}
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="sess-wait">زمن انتظار المسح (ثانية)</label>
+                  <input
+                    id="sess-wait"
+                    className="input ltr-input"
+                    dir="ltr"
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    value={scanWait}
+                    onChange={(e) => setScanWait(e.target.value)}
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="sess-duration">المدة (ثانية، اختياري)</label>
+                  <input
+                    id="sess-duration"
+                    className="input ltr-input"
+                    dir="ltr"
+                    type="number"
+                    min="1"
+                    placeholder="مستمر حتى الإيقاف"
+                    value={durationSeconds}
+                    onChange={(e) => setDurationSeconds(e.target.value)}
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="sess-scheduled">بدء مجدول (اختياري)</label>
+                  <input
+                    id="sess-scheduled"
+                    className="input ltr-input"
+                    dir="ltr"
+                    type="datetime-local"
+                    value={scheduledStart}
+                    onChange={(e) => setScheduledStart(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="row-actions" style={{ gap: 16 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                  <input type="checkbox" checked={autoStop} onChange={(e) => setAutoStop(e.target.checked)} />
+                  <span>إيقاف تلقائي عند انتهاء المدة</span>
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                  <input type="checkbox" checked={recordMissing} onChange={(e) => setRecordMissing(e.target.checked)} />
+                  <span>تسجيل القراءات المفقودة كـ null/MISSING</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="section-block">
+              <div className="section-title">4. تنظيم التخزين المركزي</div>
+              <div className="form-grid">
+                <div className="field-group">
+                  <label className="field-label">مجلد التخزين المركزي</label>
+                  <select className="select mono" dir="ltr" value={destRoot} onChange={(e) => setDestRoot(e.target.value)}>
+                    {(storageConfig?.allowed_roots || [storageConfig?.default_root]).filter(Boolean).map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-group">
+                  <label className="field-label">قالب بنية المجلدات</label>
+                  <select className="select" value={dirTemplate} onChange={(e) => setDirTemplate(e.target.value)}>
+                    {(storageConfig?.available_templates || []).map((t) => (
+                      <option key={t.id} value={t.id}>{TEMPLATE_LABELS[t.id] || t.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-group">
+                  <label className="field-label">اسم مجلد الجلسة (اختياري)</label>
+                  <input
+                    className="input ltr-input"
+                    dir="ltr"
+                    value={sessionFolder}
+                    onChange={(e) => setSessionFolder(e.target.value)}
+                    placeholder="افتراضياً معرف الجلسة"
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label">نمط اسم الملف</label>
+                  <input
+                    className="input mono"
+                    dir="ltr"
+                    value={filenamePattern}
+                    onChange={(e) => setFilenamePattern(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="field-hint">
+                معاينة المسار الناتج: <span className="mono">{storagePathPreview}</span>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setModalError("");
+                  setShowEditor(false);
+                }}
+              >
+                إلغاء
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={selectedReceivers.length === 0 || savingSession}>
+                {savingSession ? "جاري الحفظ..." : "حفظ الجلسة"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </>
+  );
+}
