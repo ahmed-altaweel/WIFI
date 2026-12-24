@@ -1,0 +1,14 @@
+,Improved
+Number of Sources,210.0
+Mean Peak Score,4.453463792934519
+Support Links,5.195238095238095
+Spatial Separation (m),2.4383372989183387
+Min separation (m),0.9828577549945984
+Pairs < cluster radius,0.0
+Mean support Jaccard,0.17834484409374277
+False Positives,0.0
+Empty Detection Rate,0.0
+Person Detection Rate,1.0
+Multi-peak windows,58.0
+Max simultaneous,4.0
+Runtime (s),1.0454831999995804

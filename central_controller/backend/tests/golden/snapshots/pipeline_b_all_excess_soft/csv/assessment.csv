@@ -1,0 +1,20 @@
+,Original,Improved
+Number of Sources,101.0,79.0
+Mean Peak Score,4.951100931739319,5.818102673371131
+Support Links,8.643564356435643,12.556962025316455
+Spatial Separation (m),2.0773241132891944,
+Min separation (m),1.6254595349958147,
+Pairs < cluster radius,0.0,0.0
+Mean support Jaccard,0.0,
+False Positives,0.0,0.0
+Empty Detection Rate,0.0,0.0
+Person Detection Rate,1.0,0.9753086419753086
+Multi-peak windows,19.0,0.0
+Max simultaneous,3.0,1.0
+Runtime (s),0.18473159999848576,0.4411964999999327
+original clusters,9.0,6.0
+original median spread (m),0.08191625381517555,0.16142881103183077
+complete clusters,12.0,8.0
+complete median spread (m),0.08505570613104377,0.11796903617793957
+Offline tracks,3.0,1.0
+Confirmed online tracks,5.0,1.0

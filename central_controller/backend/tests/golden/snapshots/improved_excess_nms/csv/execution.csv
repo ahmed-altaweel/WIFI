@@ -1,0 +1,21 @@
+Stage,Status,Reason,Seconds
+load_data,Completed,,0.06867830000010144
+raw_analysis,Skipped,معطّل في الإعدادات,1.5999994502635673e-06
+signal_analysis,Skipped,معطّل في الإعدادات,5.999991117278114e-07
+link_quality_analysis,Skipped,معطّل في الإعدادات,3.9999940781854093e-07
+preprocessing,Completed,,0.026003999999375083
+window_analysis,Skipped,معطّل في الإعدادات,1.6000012692529708e-06
+reference_analysis,Completed,,0.23767460000090068
+detection_analysis,Skipped,معطّل في الإعدادات,2.6999987312592566e-06
+diagnostics,Skipped,معطّل في الإعدادات,1.0000003385357559e-06
+pca,Skipped,معطّل في الإعدادات,1.1000010999850929e-06
+nmf,Skipped,معطّل في الإعدادات,3.9999940781854093e-07
+original_localization,Skipped,معطّل في الإعدادات,4.000012268079445e-07
+improved_localization,Completed,,0.8155864000000292
+localization_comparison,Skipped,معطّل في الإعدادات,1.999998858082108e-06
+parameter_sweep,Skipped,معطّل في الإعدادات,5.000001692678779e-07
+spatial_analysis,Skipped,معطّل في الإعدادات,2.800001311697997e-06
+export_windows,Skipped,معطّل في الإعدادات,1.0999992809956893e-06
+offline_tracking,Skipped,معطّل في الإعدادات,7.999988156370819e-07
+live_tracking,Skipped,معطّل في الإعدادات,8.000006346264854e-07
+sonar_visualization,Skipped,معطّل في الإعدادات,8.000006346264854e-07
