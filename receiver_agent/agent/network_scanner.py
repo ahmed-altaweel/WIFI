@@ -6,6 +6,7 @@ import logging
 import platform
 import re
 import subprocess
+import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -97,6 +98,9 @@ class WindowsPyWiFiScanner(WiFiScannerAdapter):
         else:
             self._iface = interfaces[0]
         self._mac_cache: Optional[str] = None
+        self._mac_cache_ts: Optional[float] = None
+        self._mac_cache_ttl_seconds: float = 60.0
+        self._mac_lock = threading.Lock()
 
     def get_adapter_name(self) -> Optional[str]:
         try:
@@ -105,24 +109,32 @@ class WindowsPyWiFiScanner(WiFiScannerAdapter):
             return None
 
     def get_mac_address(self) -> Optional[str]:
-        if self._mac_cache:
-            return self._mac_cache
-        try:
-            out = subprocess.check_output(
-                ["netsh", "wlan", "show", "interfaces"],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            match = re.search(r"Physical address\s*:\s*([0-9a-fA-F:-]{17})", out)
-            if match:
-                self._mac_cache = match.group(1).lower().replace("-", ":")
+        now = time.monotonic()
+        with self._mac_lock:
+            if (
+                self._mac_cache_ts is not None
+                and (now - self._mac_cache_ts) < self._mac_cache_ttl_seconds
+            ):
                 return self._mac_cache
-        except Exception:
-            pass
-        return None
+            mac: Optional[str] = None
+            try:
+                out = subprocess.check_output(
+                    ["netsh", "wlan", "show", "interfaces"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    timeout=2.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                match = re.search(r"Physical address\s*:\s*([0-9a-fA-F:-]{17})", out)
+                if match:
+                    mac = match.group(1).lower().replace("-", ":")
+            except Exception:
+                mac = None
+            self._mac_cache = mac
+            self._mac_cache_ts = time.monotonic()
+            return self._mac_cache
 
     @staticmethod
     def _decode_security(profile: object) -> str:
@@ -178,6 +190,10 @@ class LinuxWiFiScanner(WiFiScannerAdapter):
         self._iface = preferred_interface or self._detect_interface()
         if not self._iface:
             raise RuntimeError("No wireless interface found on Linux")
+        self._mac_cache: Optional[str] = None
+        self._mac_cache_ts: Optional[float] = None
+        self._mac_cache_ttl_seconds: float = 60.0
+        self._mac_lock = threading.Lock()
 
     @staticmethod
     def _detect_interface() -> Optional[str]:
@@ -206,12 +222,23 @@ class LinuxWiFiScanner(WiFiScannerAdapter):
     def get_mac_address(self) -> Optional[str]:
         if not self._iface:
             return None
-        try:
-            path = f"/sys/class/net/{self._iface}/address"
-            with open(path, "r", encoding="utf-8") as fh:
-                return fh.read().strip().lower()
-        except Exception:
-            return None
+        now = time.monotonic()
+        with self._mac_lock:
+            if (
+                self._mac_cache_ts is not None
+                and (now - self._mac_cache_ts) < self._mac_cache_ttl_seconds
+            ):
+                return self._mac_cache
+            mac: Optional[str] = None
+            try:
+                path = f"/sys/class/net/{self._iface}/address"
+                with open(path, "r", encoding="utf-8") as fh:
+                    mac = fh.read().strip().lower() or None
+            except Exception:
+                mac = None
+            self._mac_cache = mac
+            self._mac_cache_ts = time.monotonic()
+            return self._mac_cache
 
     def scan(self, scan_wait: float = 0.5) -> List[WiFiNetworkObservation]:
         try:

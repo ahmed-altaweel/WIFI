@@ -22,6 +22,10 @@ from agent.wifi_reader import WiFiReader
 logger = logging.getLogger("vtw.agent")
 
 
+class _StartupCancelled(Exception):
+    """Internal sentinel raised when stop() cancels an in-flight start()."""
+
+
 class ReceiverAgent:
     """Autonomous Wi-Fi receiver agent communicating exclusively with the Central Controller."""
 
@@ -42,6 +46,11 @@ class ReceiverAgent:
         self._stop_event = threading.Event()
         self._stop_lock = threading.Lock()
         self._stopped = False
+        self._starting = False
+        self._started = False
+        self._start_cancelled = False
+        self._startup_done_event = threading.Event()
+        self._startup_done_event.set()
         self._hb_thread: Optional[threading.Thread] = None
         self._cmd_lock = threading.Lock()
         self._cmd_queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
@@ -52,8 +61,11 @@ class ReceiverAgent:
         self._upload_status: Optional[str] = None
         self.remote_disconnected = False
         self.remote_disconnect_reason: Optional[str] = None
+        self._metrics_lock = threading.Lock()
         self._last_metrics: Dict[str, Any] = {}
         self._cached_ip: str = self.device_info.get_ip_address(config.controller_url)
+        self._cached_adapter_name: Optional[str] = self.scanner.adapter_name()
+        self._cached_mac_address: Optional[str] = None
 
         self.uploader = FileUploader(
             config=config,
@@ -75,36 +87,138 @@ class ReceiverAgent:
             on_controller_tz_offset=self.device_info.set_controller_utc_offset,
         )
 
-    def start(self) -> None:
-        logger.info("Starting ReceiverAgent '%s' (adapter=%s)", self.config.device_id, self.scanner.adapter_name())
-        self._stopped = False
-        self.remote_disconnected = False
-        self.remote_disconnect_reason = None
-        recovered = self.storage.recover_orphaned_recordings()
-        if recovered:
-            logger.info("Recovered %d orphaned recording(s) at startup.", len(recovered))
-        self.device_info.sync_clock()
-        self._ensure_command_worker()
-        self.uploader.start()
-        self.comm.start()
+    def _check_start_cancelled(self) -> None:
+        if self._start_cancelled or self._stop_event.is_set():
+            raise _StartupCancelled()
 
-        self._stop_event.clear()
-        self._hb_thread = threading.Thread(target=self._heartbeat_loop, name="vtw-heartbeat", daemon=True)
-        self._hb_thread.start()
+    def _rollback_start(
+        self,
+        started_hb: bool,
+        started_comm: bool,
+        started_cmd_worker: bool,
+        started_uploader: bool,
+    ) -> None:
+        self._stop_event.set()
+        if started_hb and self._hb_thread and self._hb_thread is not threading.current_thread():
+            try:
+                self._hb_thread.join(timeout=3.0)
+            except Exception:
+                pass
+        if started_comm:
+            try:
+                self.comm.stop()
+            except Exception:
+                pass
+        if started_cmd_worker:
+            try:
+                self._stop_command_worker()
+            except Exception:
+                pass
+        if started_uploader:
+            try:
+                self.uploader.stop()
+            except Exception:
+                pass
+        with self._stop_lock:
+            self._stopped = True
+            self._started = False
+
+    def start(self) -> None:
+        with self._stop_lock:
+            if self._starting or self._started:
+                return
+            self._starting = True
+            self._stopped = False
+            self._start_cancelled = False
+            self._stop_event.clear()
+            self._startup_done_event.clear()
+            self.remote_disconnected = False
+            self.remote_disconnect_reason = None
+
+        started_uploader = False
+        started_cmd_worker = False
+        started_comm = False
+        started_hb = False
+        try:
+            logger.info(
+                "Starting ReceiverAgent '%s' (adapter=%s)",
+                self.config.device_id,
+                self._cached_adapter_name,
+            )
+            self._check_start_cancelled()
+            recovered = self.storage.recover_orphaned_recordings()
+            if recovered:
+                logger.info("Recovered %d orphaned recording(s) at startup.", len(recovered))
+            self.storage.get_upload_summary()
+
+            self._check_start_cancelled()
+            self.device_info.sync_clock()
+            self._cached_adapter_name = self.scanner.adapter_name()
+            self._cached_mac_address = self.scanner.mac_address()
+            with self._metrics_lock:
+                self._last_metrics = self.device_info.collect_metrics()
+
+            self._check_start_cancelled()
+            self.uploader.start()
+            started_uploader = True
+
+            self._check_start_cancelled()
+            self._ensure_command_worker()
+            started_cmd_worker = True
+
+            self._check_start_cancelled()
+            self.comm.start()
+            started_comm = True
+
+            self._check_start_cancelled()
+            self._hb_thread = threading.Thread(target=self._heartbeat_loop, name="vtw-heartbeat", daemon=True)
+            self._hb_thread.start()
+            started_hb = True
+
+            with self._stop_lock:
+                self._check_start_cancelled()
+                self._started = True
+        except _StartupCancelled:
+            logger.info("Startup cancelled for ReceiverAgent '%s'; rolling back.", self.config.device_id)
+            self._rollback_start(started_hb, started_comm, started_cmd_worker, started_uploader)
+        except Exception:
+            logger.exception("Startup failed for ReceiverAgent '%s'; rolling back.", self.config.device_id)
+            self._rollback_start(started_hb, started_comm, started_cmd_worker, started_uploader)
+            raise
+        finally:
+            with self._stop_lock:
+                self._starting = False
+                self._startup_done_event.set()
 
     def stop(self) -> None:
+        wait_for_startup = False
         with self._stop_lock:
-            if self._stopped:
+            self._start_cancelled = True
+            self._stop_event.set()
+            if self._starting:
+                wait_for_startup = True
+            elif self._stopped:
                 return
-            self._stopped = True
+            else:
+                self._stopped = True
+
+        if wait_for_startup:
+            self._startup_done_event.wait(timeout=10.0)
+            with self._stop_lock:
+                if self._stopped and not self._started:
+                    return
+                self._stopped = True
+                self._started = False
+
         logger.info("Stopping ReceiverAgent '%s'...", self.config.device_id)
-        self._stop_event.set()
         self._stop_command_worker()
         self.recording_manager.stop_recording()
         self.uploader.stop()
         self.comm.stop()
         if self._hb_thread and self._hb_thread is not threading.current_thread():
             self._hb_thread.join(timeout=3.0)
+        with self._stop_lock:
+            self._started = False
 
     def wait_forever(self) -> None:
         while not self._stop_event.is_set():
@@ -114,15 +228,16 @@ class ReceiverAgent:
         return self.uploader.retry_now()
 
     def get_ui_snapshot(self) -> Dict[str, Any]:
-        """Return a thread-safe operational snapshot for the desktop GUI."""
-        metrics = self._last_metrics or self.device_info.collect_metrics()
+        """Return a thread-safe operational snapshot served strictly from memory."""
+        with self._metrics_lock:
+            metrics = dict(self._last_metrics)
         rec = self.recording_manager.get_status_snapshot()
         upl = self.uploader.get_status_snapshot()
         return {
             "device_id": self.config.device_id,
             "ip_address": self._cached_ip,
-            "adapter_name": self.scanner.adapter_name(),
-            "mac_address": self.scanner.mac_address(),
+            "adapter_name": self._cached_adapter_name,
+            "mac_address": self._cached_mac_address,
             "clock_source": self.device_info.clock_source,
             "clock_offset_seconds": self.device_info.clock_offset_seconds,
             "mqtt_connected": self.comm.is_connected,
@@ -152,9 +267,11 @@ class ReceiverAgent:
     def _on_mqtt_connected(self) -> None:
         if self.device_info.clock_source != "controller_http":
             self.device_info.sync_clock_from_controller(timeout=1.5)
+        self._cached_adapter_name = self.scanner.adapter_name()
+        self._cached_mac_address = self.scanner.mac_address()
         reg_payload = self.device_info.collect_registration_info(
-            adapter_name=self.scanner.adapter_name(),
-            mac_address=self.scanner.mac_address(),
+            adapter_name=self._cached_adapter_name,
+            mac_address=self._cached_mac_address,
         )
         self.comm.publish("register", reg_payload)
 
@@ -166,9 +283,13 @@ class ReceiverAgent:
     def _heartbeat_loop(self) -> None:
         while not self._stop_event.is_set():
             self._cached_ip = self.device_info.get_ip_address(self.config.controller_url)
+            self._cached_adapter_name = self.scanner.adapter_name()
+            if self._cached_mac_address is None:
+                self._cached_mac_address = self.scanner.mac_address()
             metrics = self.device_info.collect_metrics()
             metrics.update(self.recording_manager.get_metrics())
-            self._last_metrics = dict(metrics)
+            with self._metrics_lock:
+                self._last_metrics = dict(metrics)
             if self.comm.is_connected:
                 status = self._current_status()
                 hb_payload: Dict[str, Any] = {

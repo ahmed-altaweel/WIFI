@@ -210,6 +210,8 @@ class LocalStorageManager:
         self.manifest_path = self.base_dir / "pending_uploads.json"
         self.archive_path = self.base_dir / "completed_uploads.json"
         self._queue_lock = threading.RLock()
+        self._upload_summary_cache: Optional[Dict[str, int]] = None
+        self._archived_count_cache: Optional[int] = None
         self._last_recovery_summary: Dict[str, Any] = {
             "recovered_recordings": 0,
             "recovered_files": 0,
@@ -395,9 +397,32 @@ class LocalStorageManager:
                 )
                 return self._rebuild_upload_queue_from_metadata()
 
+    def _update_summary_cache_locked(self, queue: List[Dict[str, Any]], archived_count: Optional[int] = None) -> Dict[str, int]:
+        if archived_count is None:
+            if self._archived_count_cache is not None:
+                archived_count = self._archived_count_cache
+            else:
+                archived_count = len(self.load_completed_archive())
+        summary = {
+            "total": len(queue) + archived_count,
+            "pending": 0,
+            "retry_wait": 0,
+            "completed": archived_count,
+            "failed": 0,
+        }
+        for item in queue:
+            st = str(item.get("status") or "pending")
+            if st in summary:
+                summary[st] += 1
+            else:
+                summary["pending"] += 1
+        self._upload_summary_cache = summary
+        return dict(summary)
+
     def save_upload_queue(self, items: List[Dict[str, Any]]) -> None:
         with self._queue_lock:
             atomic_write_text(self.manifest_path, json.dumps(items, indent=2, ensure_ascii=False))
+            self._update_summary_cache_locked(items)
 
     def enqueue_upload(
         self,
@@ -447,16 +472,21 @@ class LocalStorageManager:
         """Load archived completed upload records."""
         with self._queue_lock:
             if not self.archive_path.exists():
+                self._archived_count_cache = 0
                 return []
             try:
                 data = json.loads(self.archive_path.read_text(encoding="utf-8"))
-                return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+                items = [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+                self._archived_count_cache = len(items)
+                return items
             except Exception:
+                self._archived_count_cache = 0
                 return []
 
     def _save_completed_archive(self, items: List[Dict[str, Any]]) -> None:
         capped = items[-2000:] if len(items) > 2000 else items
         atomic_write_text(self.archive_path, json.dumps(capped, indent=2, ensure_ascii=False))
+        self._archived_count_cache = len(capped)
 
     def _append_to_completed_archive(self, completed_items: List[Dict[str, Any]]) -> None:
         if not completed_items:
@@ -549,25 +579,14 @@ class LocalStorageManager:
                 self.save_upload_queue(queue)
             return reset_count
 
-    def get_upload_summary(self) -> Dict[str, int]:
+    def get_upload_summary(self, cached: bool = False) -> Dict[str, int]:
         """Return counts of upload manifest items by status (active queue + archived completed)."""
         with self._queue_lock:
+            if cached and self._upload_summary_cache is not None:
+                return dict(self._upload_summary_cache)
             queue = self.load_upload_queue()
             archived = self.load_completed_archive()
-            summary = {
-                "total": len(queue) + len(archived),
-                "pending": 0,
-                "retry_wait": 0,
-                "completed": len(archived),
-                "failed": 0,
-            }
-            for item in queue:
-                st = str(item.get("status") or "pending")
-                if st in summary:
-                    summary[st] += 1
-                else:
-                    summary["pending"] += 1
-            return summary
+            return self._update_summary_cache_locked(queue, archived_count=len(archived))
 
     @staticmethod
     def _drop_incomplete_last_line_bytes(raw_bytes: bytes) -> bytes:

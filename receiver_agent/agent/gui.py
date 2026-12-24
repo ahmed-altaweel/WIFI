@@ -146,14 +146,18 @@ class ReceiverAgentGUI:
         self.root.configure(bg=PALETTE["bg_app"])
 
         self._agent: Optional[ReceiverAgent] = None
+        self._starting_agent: Optional[ReceiverAgent] = None
         self._agent_lock = threading.Lock()
         self._starting = False
         self._stopping = False
         self._closing = False
+        self._start_cancel_event = threading.Event()
+        self._pending_stop_callbacks: list[Callable[[], None]] = []
         self._loading_form = False
         self._dirty = False
 
         self._log_queue: "queue.Queue[str]" = queue.Queue(maxsize=2000)
+        self._ui_queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._log_buffer: Deque[str] = deque(maxlen=1500)
         self._gui_log_handler = _QueueLogHandler(self._log_queue)
         self._auto_scroll = True
@@ -1195,7 +1199,7 @@ class ReceiverAgentGUI:
 
         def _scan_ifaces() -> None:
             interfaces = list_available_wifi_interfaces()
-            self.root.after(0, lambda: self._apply_wifi_interfaces(interfaces, silent=silent))
+            self._schedule_ui(lambda: self._apply_wifi_interfaces(interfaces, silent=silent))
 
         threading.Thread(target=_scan_ifaces, name="vtw-ifaces", daemon=True).start()
 
@@ -1401,7 +1405,7 @@ class ReceiverAgentGUI:
             except Exception as exc:
                 mqtt_msg = f"منفذ MQTT غير متاح ({exc})"
 
-            self.root.after(0, lambda: self._on_test_result(http_ok, http_msg, mqtt_ok, mqtt_msg))
+            self._schedule_ui(lambda: self._on_test_result(http_ok, http_msg, mqtt_ok, mqtt_msg))
 
         threading.Thread(target=_probe, name="vtw-conn-test", daemon=True).start()
 
@@ -1449,50 +1453,111 @@ class ReceiverAgentGUI:
             self._append_log(f"[GUI] تم حفظ الإعدادات بنجاح في {self.config_path}")
             self._show_banner(f"تم حفظ الإعدادات بنجاح في {self.config_path.name}", level="success")
 
+    def _schedule_ui(self, fn: Callable[[], None]) -> None:
+        if self._closing:
+            return
+        self._ui_queue.put_nowait(fn)
+        try:
+            self.root.after(0, self._drain_ui_queue)
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def _drain_ui_queue(self) -> None:
+        while True:
+            try:
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception as exc:
+                logging.getLogger("vtw.agent.gui").debug("UI callback error: %s", exc)
+
     def _on_save_and_start(self) -> None:
-        if self._is_running() or self._starting:
+        if self._is_running() or self._starting or self._stopping or self._closing:
             return
         config = self._validate_and_save()
         if config is None:
             return
 
         self._starting = True
+        cancel_event = threading.Event()
+        with self._agent_lock:
+            self._start_cancel_event = cancel_event
         self._set_controls_state(running=True)
         self._set_badge("جارٍ التشغيل...", PALETTE["warning_bg"], PALETTE["warning_fg"])
         self._show_banner(f"جارٍ بدء تشغيل العميل '{config.device_id}' ومزامنة الساعة...", level="info")
         self._append_log(f"[GUI] بدء تشغيل العميل '{config.device_id}'...")
 
         def _worker() -> None:
+            agent: Optional[ReceiverAgent] = None
             try:
                 configure_agent_logging(config, gui_handler=self._gui_log_handler)
                 agent = ReceiverAgent(config)
+                with self._agent_lock:
+                    if cancel_event.is_set() or self._closing:
+                        self._schedule_ui(self._on_start_cancelled)
+                        return
+                    self._starting_agent = agent
                 agent.start()
                 with self._agent_lock:
-                    if self._closing:
-                        agent.stop()
-                        return
-                    self._agent = agent
-                self.root.after(0, lambda: self._on_start_succeeded(config.device_id))
+                    self._starting_agent = None
+                    if cancel_event.is_set() or self._closing or getattr(agent, "_stopped", False):
+                        cancelled_agent = agent
+                    else:
+                        cancelled_agent = None
+                        self._agent = agent
+                        self._starting = False
+                if cancelled_agent is not None:
+                    try:
+                        cancelled_agent.stop()
+                    except Exception:
+                        pass
+                    self._schedule_ui(self._on_start_cancelled)
+                    return
+                self._schedule_ui(lambda: self._on_start_succeeded(config.device_id, cancel_event))
             except Exception as exc:
+                with self._agent_lock:
+                    self._starting_agent = None
+                if agent is not None:
+                    try:
+                        agent.stop()
+                    except Exception:
+                        pass
                 self._log_queue.put_nowait(f"[ERROR] فشل تشغيل العميل: {exc}")
-                self.root.after(0, lambda err=str(exc): self._on_start_failed(err))
-            finally:
-                self._starting = False
+                self._schedule_ui(lambda err=str(exc): self._on_start_failed(err, cancel_event))
 
         threading.Thread(target=_worker, name="vtw-gui-starter", daemon=True).start()
 
-    def _on_start_succeeded(self, device_id: str) -> None:
-        if self._closing:
+    def _on_start_succeeded(self, device_id: str, cancel_event: Optional[threading.Event] = None) -> None:
+        self._starting = False
+        if self._closing or (cancel_event and cancel_event.is_set()) or self._stopping:
             return
         self._show_banner(f"العميل '{device_id}' يعمل الآن ويتصل بالخادم المركزي.", level="success")
 
-    def _on_start_failed(self, err: str) -> None:
+    def _on_start_cancelled(self) -> None:
+        self._starting = False
+        if self._closing or self._stopping or self._is_running():
+            return
+        self._set_controls_state(running=False)
+        self._set_badge("متوقف", PALETTE["neutral_bg"], PALETTE["neutral_fg"])
+        self._conn_text.set("MQTT: غير متصل")
+        self._update_idle_telemetry()
+
+    def _on_start_failed(self, err: str, cancel_event: Optional[threading.Event] = None) -> None:
+        self._starting = False
+        if self._closing or (cancel_event and cancel_event.is_set()) or self._stopping:
+            return
         self._set_controls_state(running=False)
         self._set_badge("خطأ في التشغيل", PALETTE["danger_bg"], PALETTE["danger_fg"])
         self._show_banner(f"فشل تشغيل العميل: {err}", level="error")
         messagebox.showerror("فشل التشغيل", f"تعذر تشغيل عميل الاستقبال:\n{err}", parent=self.root)
 
     def _on_stop(self, on_done: Optional[Callable[[], None]] = None) -> None:
+        if on_done is not None:
+            self._pending_stop_callbacks.append(on_done)
+        with self._agent_lock:
+            self._start_cancel_event.set()
         if self._stopping:
             return
         self._stopping = True
@@ -1503,25 +1568,42 @@ class ReceiverAgentGUI:
             with self._agent_lock:
                 agent = self._agent
                 self._agent = None
+                starting_agent = self._starting_agent
             if agent is not None:
                 try:
                     agent.stop()
                 except Exception as exc:
                     self._log_queue.put_nowait(f"[WARNING] خطأ أثناء الإيقاف: {exc}")
+            if starting_agent is not None and starting_agent is not agent:
+                try:
+                    starting_agent.stop()
+                except Exception as exc:
+                    self._log_queue.put_nowait(f"[WARNING] خطأ أثناء إلغاء التشغيل: {exc}")
             self._log_queue.put_nowait("[GUI] تم إيقاف العميل.")
-            self.root.after(0, lambda: self._after_stopped(on_done))
+            self._ui_queue.put_nowait(self._after_stopped)
+            try:
+                self.root.after(0, self._drain_ui_queue)
+            except (tk.TclError, RuntimeError):
+                pass
 
         threading.Thread(target=_stopper, name="vtw-gui-stopper", daemon=True).start()
 
-    def _after_stopped(self, on_done: Optional[Callable[[], None]] = None) -> None:
+    def _after_stopped(self) -> None:
         self._stopping = False
-        self._set_controls_state(running=False)
-        self._set_badge("متوقف", PALETTE["neutral_bg"], PALETTE["neutral_fg"])
-        self._conn_text.set("MQTT: غير متصل")
-        self._retry_upload_btn.configure(state=tk.DISABLED)
-        self._update_idle_telemetry()
-        if on_done:
-            on_done()
+        self._starting = False
+        callbacks = list(self._pending_stop_callbacks)
+        self._pending_stop_callbacks.clear()
+        if not self._closing:
+            self._set_controls_state(running=False)
+            self._set_badge("متوقف", PALETTE["neutral_bg"], PALETTE["neutral_fg"])
+            self._conn_text.set("MQTT: غير متصل")
+            self._retry_upload_btn.configure(state=tk.DISABLED)
+            self._update_idle_telemetry()
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def _is_running(self) -> bool:
         with self._agent_lock:
@@ -1562,6 +1644,7 @@ class ReceiverAgentGUI:
         self._tel_sys.set("CPU: —  •  RAM: —  •  القرص: —")
 
     def _poll_ui_updates(self) -> None:
+        self._drain_ui_queue()
         if self._closing:
             return
 
@@ -1782,7 +1865,7 @@ class ReceiverAgentGUI:
             self._show_banner(f"تعذر فتح المجلد: {exc}", level="error")
 
     def _on_close(self) -> None:
-        if self._is_running():
+        if self._is_running() or self._starting or self._stopping:
             if not messagebox.askyesno(
                 "تأكيد الإغلاق",
                 "العميل ما زال قيد التشغيل. هل تريد إيقافه وإغلاق النافذة؟",

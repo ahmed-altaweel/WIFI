@@ -91,7 +91,7 @@ class FileUploader:
             active = self._active_uploads > 0
             current_file = self._current_file
             last_error = self._last_error
-        summary = self.storage.get_upload_summary()
+        summary = self.storage.get_upload_summary(cached=True)
         return {
             "active": active,
             "current_file": current_file,
