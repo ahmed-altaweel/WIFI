@@ -90,3 +90,54 @@ Protected-file audit (`git diff --name-only f23d72d..HEAD`): **ZERO protected fi
 - **Local SQLite backup & running server note:** `central_controller/data/controller.db` was backed up via SQLite online backup to `central_controller/data/controller.db.bak-p2-4` before `P2-4` edits. Note that an existing backend process (`PID 5192`, started prior to Batch 1) was observed running locally against `central_controller/data/controller.db`; restart that server process when convenient so it loads the new `recording_stop_intents` table (`create_tables()`) and Batch 1 changes.
 - **Note on `test_p1_3_upload_error_independence.py` (`bbf5f02`):** Step 3 of `test_p1_3_backend_treats_upload_error_and_legacy_upload_failed_as_activity_only` originally dispatched a genuine `"error"` event against a `"Stopped"` recording; after `P2-1` enforced that terminal `"Stopped"` recordings cannot be overwritten by late events, the test was updated to check genuine capture `"error"` on an active `"Recording"` row while verifying terminal `"Stopped"` rows remain `"Stopped"`.
 - **Skipped/deferred by batch scope:** Remaining Phase 1 (`P1-4`–`P1-10`) and Phase 2 (`P2-3`, `P2-6`, `P2-7`) items await Batch 2+ assignment (note Plan Gate applies to `P1-4`, `P1-10`, `P2-3`, and Gated Exception approval applies to `P2-6`).
+
+---
+
+## Batch 2: Receiver Agent Reliability, Command Worker, Upload Recovery & UI Lifecycle (Completed)
+
+Executed tasks: **`P1-4`, `P1-5`, `P3-1`, `P3-4`, `P3-5`, `P3-6`**.
+
+Protected-file & symbol audit (`git diff --name-only fa73908..HEAD`):
+- **14 modified/added files** (all under `receiver_agent/agent/` and `receiver_agent/tests/`).
+- **ZERO edits** to any backend files (`processing/pipeline_a/`, `processing/pipeline_b/`, `processing/shared/`, `processing_manager.py`), `wifi_reader.py`, or `data_validator.py`.
+- `receiver_agent/agent/local_storage.py`: row serialization in `write_record` strictly unchanged (`test_acquisition_baseline.py` byte-for-byte SHA-256 match confirmed).
+- `receiver_agent/agent/device_info.py`: `synchronized_now` and clock offset calculation formulas strictly unchanged.
+- `receiver_agent/agent/network_scanner.py`: **Approved Gated Exception (`P3-5`)** applied to `get_mac_address` caching only (`WindowsPyWiFiScanner.get_mac_address` and `LinuxWiFiScanner.get_mac_address`); `normalize_bssid`, `normalize_frequency_mhz`, `derive_channel_and_band`, RSSI extraction/conversion, and ordering remain completely untouched.
+
+### Completed Tasks & Commits
+
+| Task ID | Commit(s) | Summary |
+|---|---|---|
+| `P1-4` | `5f8718c` | Implemented Plan-Gated JSON disk journaling (`RSSI.json.journal.tmp`), independent per-format finalization with error reporting (`finalize_errors` / `status="Error"`), startup `LocalStorageManager.recover_orphaned_recordings()` dropping only incomplete final lines, cleaning 0-row `.tmp`/`.journal.tmp` artifacts without enqueueing empty files, marking `recovered: True` idempotently, and enqueueing recovered files once in `ReceiverAgent.start()` (`receiver_agent/tests/test_p1_4_crash_recovery.py`). |
+| `P1-5` | `728a3ea` | Added corrupt `pending_uploads.json` backup + metadata rebuild (`_backup_corrupt_manifest`, `_rebuild_upload_queue_from_metadata`), upload queue deduplication by `(session_id, recording_id, filename)` respecting archived completions, and `has_existing_recording_output` guard in `RecordingManager.start_recording` refusing duplicate starts that would overwrite completed outputs (`receiver_agent/tests/test_p1_5_manifest_and_idempotency.py`). |
+| `P3-1` | `ae4fc49` | Implemented Plan-Gated single ordered FIFO command worker (`vtw-cmd-worker`) with bounded `OrderedDict` (max 512) duplicate-command tracking, self-join-safe worker shutdown, non-blocking MQTT `_handle_command`, and `RecordingManager.stop_recording(..., timeout=15.0)` returning `confirmed=False, timed_out=True` if thread remains alive so `ack` reports `failed` instead of `executed` (`receiver_agent/tests/test_p3_1_command_worker.py`). |
+| `P3-4` | `6d00664` | Classified HTTP upload errors in `FileUploader` (`401`/`403`/init `400`/`422` paused as `failed` with corrective messages and manual retry via `retry_now()`, `409`/`400`/`404` chunk and `422`/`409`/`404` complete triggering automatic re-init), archived completed uploads to `completed_uploads.json` while preserving `get_upload_summary()` counts, and deleted local files only after server-confirmed completion (`receiver_agent/tests/test_p3_4_upload_recovery.py`). |
+| `P3-5` | `4dac251` | Applied Plan-Gated + Approved Gated Exception MAC TTL caching (`60.0s` for both success and failure in `WindowsPyWiFiScanner.get_mac_address` and `LinuxWiFiScanner.get_mac_address`), in-memory `get_upload_summary(cached=True)` and cached `get_ui_snapshot()` serving snapshots without disk or `netsh` polling, cancellable `ReceiverAgent.start()` with rollback on failure/cancellation, and non-blocking off-UI-thread `gui.py` start/stop/close synchronization via thread-safe `_ui_queue` (`receiver_agent/tests/test_p3_5_polling_and_races.py`). |
+| `P3-6` | `38f1101`, `7c13506` | Added periodic idle-only clock resync (`DeviceInfo.resync_if_idle` + `allow_clock_update` callback preserving zero-arg `sync_clock` signature), `local` clock fallback warning logs, `0o600` atomic `AgentConfig.to_file` persistence, default-masked `device_token` (`show="•"`) in `gui.py`, and actionable Arabic status messages for recording errors, upload errors/retries, local clock warnings, and startup recovery (`receiver_agent/tests/test_p3_6_clock_secrets_status.py`). |
+
+### Verification Commands & Results
+
+1. **Targeted per-task verification:**
+   - `P1-4`: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests/test_p1_4_crash_recovery.py receiver_agent/tests/test_acquisition_baseline.py receiver_agent/tests/test_receiver_agent.py -v` → **17 passed in 1.61s**.
+   - `P1-5`: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests/test_p1_5_manifest_and_idempotency.py receiver_agent/tests/test_p1_4_crash_recovery.py receiver_agent/tests/test_acquisition_baseline.py receiver_agent/tests/test_receiver_agent.py -v` → **20 passed in 1.53s**.
+   - `P3-1`: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests/test_p3_1_command_worker.py receiver_agent/tests/test_acquisition_baseline.py receiver_agent/tests/test_receiver_agent.py integration_tests/test_schema_distribution_and_timeouts.py -v` → **17 passed in 7.62s**.
+   - `P3-4`: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests/test_p3_4_upload_recovery.py receiver_agent/tests/test_p1_5_manifest_and_idempotency.py receiver_agent/tests/test_p1_4_crash_recovery.py receiver_agent/tests/test_acquisition_baseline.py receiver_agent/tests/test_receiver_agent.py integration_tests/test_p1_3_upload_error_independence.py -v` → **27 passed in 21.69s**.
+   - `P3-5`: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests/test_p3_5_polling_and_races.py receiver_agent/tests/test_acquisition_baseline.py receiver_agent/tests/test_receiver_agent.py -v` → **17 passed in 1.64s**.
+   - `P3-6` (+ `sync_clock` signature alignment `7c13506`): `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests -v` → **36 passed in 11.74s**.
+2. **Batch-end protected-file audit:**
+   - Command: `git diff --name-only fa73908..HEAD`
+   - Result: **14 modified/added files** (only authorized Receiver Agent files and tests; `network_scanner.py` touched strictly under approved `P3-5` Gated Exception).
+3. **Batch-end full test suite (post all Batch 2 commits):**
+   - Command: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests integration_tests central_controller/backend/tests -v`
+   - Result: **82 passed, 1 warning in 191.93s (0:03:11)** (`36` receiver agent + `21` integration + `10` golden + `15` backend unit tests; 1 pre-existing Starlette `TestClient` `httpx` deprecation warning).
+
+### Golden Regression Check Status
+- **Exact match confirmed:** All 10 tests in `central_controller/backend/tests/golden/test_golden_baselines.py` passed after all Batch 2 commits, and `receiver_agent/tests/test_acquisition_baseline.py` confirmed byte-for-byte identical CSV/JSON/JSONL output.
+
+### Approved Gated Exceptions Applied So Far
+- **`P3-5` (`receiver_agent/agent/network_scanner.py`):** Approved caching of both MAC lookup successes and failures (`60.0s` TTL with `time.monotonic()` and `threading.Lock`) inside `WindowsPyWiFiScanner.get_mac_address` (with `timeout=2.0` on `netsh`) and `LinuxWiFiScanner.get_mac_address`. All RSSI/BSSID/frequency/channel extraction, conversion, and ordering logic remain untouched.
+
+### Skipped Tasks, Discrepancies & Notes for Next Batch (Batch 3)
+- **Batch 2 scope complete:** All assigned tasks (`P1-4`, `P1-5`, `P3-1`, `P3-4`, `P3-5`, `P3-6`) passed with zero skipped tests or discrepancies.
+- **Note on `P3-2` & `P3-3`:** `P3-2` (scan failure retries & scan locking in `recording_manager.py` / `network_scanner.py`) and `P3-3` (Linux `nmcli` colon-SSID parsing in `network_scanner.py`) remain pending for a future batch and both require **Gated Exception** approval before touching `network_scanner.py`.
+- **Remaining backlog:** Phase 1 backend/frontend (`P1-6`–`P1-10`), Phase 2 (`P2-3`, `P2-6`, `P2-7`), Phase 3 (`P3-2`, `P3-3`), and Phases 4–7 await subsequent batches (remember Plan Gates for `P1-10`, `P2-3`, and Gated Exceptions for `P2-6`, `P3-2`, `P3-3`, `P5-1`, `P5-2`).
