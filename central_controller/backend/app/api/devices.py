@@ -30,7 +30,13 @@ def provision_device(
     admin: str = Depends(get_current_admin),
 ):
     container = get_container(request)
-    base_url = str(request.base_url).rstrip("/")
+    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    if fwd_host:
+        scheme = fwd_proto if fwd_proto in ("http", "https") else request.url.scheme
+        base_url = f"{scheme}://{fwd_host}".rstrip("/")
+    else:
+        base_url = str(request.base_url).rstrip("/")
     res = container.device_manager.provision_device(payload.device_id, controller_url=base_url)
     container.audit_service.log(
         actor=admin,

@@ -7,6 +7,7 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -58,6 +59,14 @@ class Settings:
     mqtt_credentials_file: Path = field(
         default_factory=lambda: Path(os.getenv("VTW_MQTT_CREDENTIALS_FILE", "data/mqtt_credentials.json")).resolve()
     )
+    advertised_host: str = field(default_factory=lambda: os.getenv("VTW_ADVERTISED_HOST", "").strip())
+    advertised_url: str = field(
+        default_factory=lambda: (
+            os.getenv("VTW_ADVERTISED_URL") or os.getenv("VTW_ADVERTISED_CONTROLLER_URL") or ""
+        )
+        .strip()
+        .rstrip("/")
+    )
 
     # Reliability & Timing
     heartbeat_timeout_seconds: int = field(default_factory=lambda: int(os.getenv("VTW_HEARTBEAT_TIMEOUT_SECONDS", "15")))
@@ -99,6 +108,29 @@ class Settings:
         self.mqtt_password = _load_or_create_secret(
             self.data_dir / ".mqtt_controller_secret", os.getenv("VTW_MQTT_CONTROLLER_PASS", "")
         )
+
+        self.advertised_host = self.advertised_host.strip()
+        if self.advertised_host:
+            if "://" in self.advertised_host or "/" in self.advertised_host or any(
+                ch.isspace() for ch in self.advertised_host
+            ):
+                raise ValueError(
+                    f"Invalid VTW_ADVERTISED_HOST '{self.advertised_host}': expected hostname or IP without scheme/path."
+                )
+
+        self.advertised_url = self.advertised_url.strip().rstrip("/")
+        if self.advertised_url:
+            parsed = urlsplit(self.advertised_url)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.netloc
+                or not parsed.hostname
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError(
+                    f"Invalid VTW_ADVERTISED_URL '{self.advertised_url}': expected http(s)://host[:port]."
+                )
 
 
 def get_settings() -> Settings:

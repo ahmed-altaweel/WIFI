@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import socket
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from app.core.config import Settings
 from app.core.security import generate_device_token, hash_password, verify_password
@@ -17,6 +20,81 @@ from app.models.device import DeviceProvisionResponse, DeviceResponse
 from app.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger("vtw.controller.devices")
+
+
+def is_loopback_or_unspecified(host: Optional[str]) -> bool:
+    cleaned = (host or "").strip().strip("[]").lower()
+    if cleaned in ("", "localhost", "127.0.0.1", "::1", "0.0.0.0", "::"):
+        return True
+    try:
+        addr = ipaddress.ip_address(cleaned)
+        return addr.is_loopback or addr.is_unspecified
+    except ValueError:
+        return False
+
+
+def is_valid_lan_ip(ip_str: Optional[str]) -> bool:
+    cleaned = (ip_str or "").strip().strip("[]")
+    if not cleaned:
+        return False
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if addr.version != 4:
+        return False
+    return not (
+        addr.is_loopback
+        or addr.is_unspecified
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+    )
+
+
+def detect_lan_ip() -> Optional[str]:
+    """Detect a validated non-loopback IPv4 LAN address without relying on external traffic."""
+    for target in ("192.0.2.1", "8.8.8.8"):
+        sock: Optional[socket.socket] = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.connect((target, 80))
+            candidate = sock.getsockname()[0]
+            if is_valid_lan_ip(candidate):
+                return candidate
+        except OSError:
+            pass
+        finally:
+            if sock is not None:
+                sock.close()
+
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        candidates = [info[4][0] for info in infos if is_valid_lan_ip(info[4][0])]
+        private_first = sorted(
+            candidates,
+            key=lambda ip: (not ipaddress.ip_address(ip).is_private, ip),
+        )
+        if private_first:
+            return private_first[0]
+    except OSError:
+        pass
+    return None
+
+
+def _host_binds_externally(bind_host: Optional[str]) -> bool:
+    cleaned = (bind_host or "").strip().strip("[]").lower()
+    return cleaned in ("", "0.0.0.0", "::") or not is_loopback_or_unspecified(cleaned)
+
+
+def _replace_url_host(url: str, new_host: str, fallback_port: int) -> str:
+    parsed = urlsplit(url)
+    scheme = parsed.scheme or "http"
+    port = parsed.port if parsed.port is not None else fallback_port
+    host_part = f"[{new_host}]" if ":" in new_host and not new_host.startswith("[") else new_host
+    if parsed.port is None and ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        return f"{scheme}://{host_part}"
+    return f"{scheme}://{host_part}:{port}"
 
 
 class DeviceManager:
@@ -115,6 +193,98 @@ class DeviceManager:
             d = self.repo.get(db, device_id)
             return self._to_response(d) if d else None
 
+    def _resolve_advertised_endpoints(self, controller_url: str) -> tuple[str, str, List[str]]:
+        warnings: List[str] = []
+        raw_url = (controller_url or f"http://127.0.0.1:{self.settings.port}").strip().rstrip("/")
+        parsed_req = urlsplit(raw_url)
+        req_host = parsed_req.hostname or ""
+
+        lan_ip_resolved = False
+        cached_lan_ip: Optional[str] = None
+
+        def _get_lan_ip() -> Optional[str]:
+            nonlocal lan_ip_resolved, cached_lan_ip
+            if not lan_ip_resolved:
+                cached_lan_ip = detect_lan_ip()
+                lan_ip_resolved = True
+            return cached_lan_ip
+
+        # 1. Resolve advertised controller_url
+        if self.settings.advertised_url:
+            final_controller_url = self.settings.advertised_url
+        elif self.settings.advertised_host:
+            final_controller_url = _replace_url_host(raw_url, self.settings.advertised_host, self.settings.port)
+        elif is_loopback_or_unspecified(req_host):
+            if _host_binds_externally(self.settings.host):
+                lan_ip = _get_lan_ip()
+                if lan_ip:
+                    final_controller_url = _replace_url_host(raw_url, lan_ip, self.settings.port)
+                    warnings.append(
+                        f"Provisioning request used loopback host '{req_host}'; auto-detected LAN IP '{lan_ip}' "
+                        "for controller_url. Set VTW_ADVERTISED_URL for explicit configuration."
+                    )
+                else:
+                    final_controller_url = raw_url
+                    warnings.append(
+                        "Provisioning controller_url uses a loopback address because no LAN IP was detected and "
+                        "VTW_ADVERTISED_URL is unset; remote receivers will not reach it."
+                    )
+            else:
+                final_controller_url = raw_url
+                warnings.append(
+                    "Provisioning controller_url uses a loopback address because VTW_HOST is bound to loopback "
+                    "and VTW_ADVERTISED_URL is unset."
+                )
+        else:
+            final_controller_url = raw_url
+
+        # 2. Resolve advertised mqtt_host (while keeping self.settings.mqtt_host untouched for controller's own client)
+        if self.settings.advertised_host:
+            final_mqtt_host = self.settings.advertised_host
+        elif not is_loopback_or_unspecified(self.settings.mqtt_host):
+            final_mqtt_host = self.settings.mqtt_host
+        else:
+            resolved_http_host = urlsplit(final_controller_url).hostname or ""
+            if (
+                resolved_http_host
+                and not is_loopback_or_unspecified(resolved_http_host)
+                and resolved_http_host != "testserver"
+                and _host_binds_externally(self.settings.mqtt_bind_host)
+            ):
+                final_mqtt_host = resolved_http_host
+                if not self.settings.advertised_url:
+                    warnings.append(
+                        f"VTW_MQTT_HOST is loopback; inferred '{resolved_http_host}' for provisioned mqtt_host. "
+                        "Set VTW_ADVERTISED_HOST explicitly."
+                    )
+            elif _host_binds_externally(self.settings.mqtt_bind_host):
+                lan_ip = _get_lan_ip()
+                if lan_ip:
+                    final_mqtt_host = lan_ip
+                    warnings.append(
+                        f"VTW_MQTT_HOST is loopback; auto-detected LAN IP '{lan_ip}' for provisioned mqtt_host. "
+                        "Set VTW_ADVERTISED_HOST explicitly."
+                    )
+                else:
+                    final_mqtt_host = self.settings.mqtt_host
+                    warnings.append(
+                        "Provisioned mqtt_host uses a loopback address because VTW_MQTT_HOST is loopback, "
+                        "no LAN IP was detected, and VTW_ADVERTISED_HOST is unset."
+                    )
+            else:
+                final_mqtt_host = self.settings.mqtt_host
+                warnings.append(
+                    "Provisioned mqtt_host uses a loopback address because MQTT broker is bound to loopback "
+                    "and VTW_ADVERTISED_HOST is unset."
+                )
+
+        if self.settings.advertised_host and is_loopback_or_unspecified(final_mqtt_host):
+            warnings.append("VTW_ADVERTISED_HOST resolves to a loopback/unspecified address.")
+        if self.settings.advertised_url and is_loopback_or_unspecified(urlsplit(final_controller_url).hostname):
+            warnings.append("VTW_ADVERTISED_URL points to a loopback/unspecified address.")
+
+        return final_controller_url, final_mqtt_host, warnings
+
     def provision_device(self, device_id: str, controller_url: str = "") -> DeviceProvisionResponse:
         token = generate_device_token()
         mqtt_username = f"device_{device_id}"
@@ -128,14 +298,20 @@ class DeviceManager:
             else:
                 self.repo.create(db, device_id=device_id, token_hash=token_hash, mqtt_username=mqtt_username)
         self._sync_device_mqtt_credential(device_id, mqtt_username, token)
+
+        resolved_url, resolved_mqtt_host, warnings = self._resolve_advertised_endpoints(controller_url)
+        for warning in warnings:
+            logger.warning("Device '%s' provisioning warning: %s", device_id, warning)
+
         return DeviceProvisionResponse(
             device_id=device_id,
             mqtt_username=mqtt_username,
             device_token=token,
             mqtt_password=token,
-            mqtt_host=self.settings.mqtt_host,
+            mqtt_host=resolved_mqtt_host,
             mqtt_port=self.settings.mqtt_port,
-            controller_url=controller_url or f"http://localhost:{self.settings.port}",
+            controller_url=resolved_url,
+            warnings=warnings,
         )
 
     def verify_device_token(self, device_id: str, token: str) -> bool:
