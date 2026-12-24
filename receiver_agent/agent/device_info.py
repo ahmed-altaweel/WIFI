@@ -30,12 +30,14 @@ class DeviceInfo:
         ntp_server: str = "pool.ntp.org",
         local_data_dir: Optional[Path] = None,
         resync_interval_seconds: float = 300.0,
+        allow_clock_update: Optional[Callable[[], bool]] = None,
     ):
         self.device_id = device_id
         self.controller_url = controller_url.rstrip("/")
         self.ntp_server = ntp_server
         self.local_data_dir = local_data_dir or Path("ReceiverData")
         self.resync_interval_seconds = float(resync_interval_seconds)
+        self._allow_clock_update = allow_clock_update
         self.clock_offset_seconds: float = 0.0
         self.clock_source: str = "local"
         self.last_sync_at: Optional[datetime] = None
@@ -56,11 +58,7 @@ class DeviceInfo:
         self.controller_utc_offset_seconds = int(offset_seconds)
         self.controller_tz = timezone(timedelta(seconds=self.controller_utc_offset_seconds))
 
-    def sync_clock_from_controller(
-        self,
-        timeout: float = 3.0,
-        allow_update: Optional[Callable[[], bool]] = None,
-    ) -> Optional[float]:
+    def sync_clock_from_controller(self, timeout: float = 3.0) -> Optional[float]:
         """Synchronize clock offset and local timezone directly from the Central Controller."""
         try:
             t0 = time.time()
@@ -72,7 +70,7 @@ class DeviceInfo:
                     server_epoch = float(data["epoch_seconds"])
                     rtt_mid = (t0 + t1) / 2.0
                     with self._sync_lock:
-                        if allow_update is not None and not allow_update():
+                        if self._allow_clock_update is not None and not self._allow_clock_update():
                             return None
                         self.clock_offset_seconds = server_epoch - rtt_mid
                         if "utc_offset_seconds" in data and data["utc_offset_seconds"] is not None:
@@ -94,9 +92,9 @@ class DeviceInfo:
             logger.debug("Controller clock sync unavailable: %s", exc)
         return None
 
-    def sync_clock(self, allow_update: Optional[Callable[[], bool]] = None) -> float:
+    def sync_clock(self) -> float:
         """Sync clock and timezone from Central Controller first, falling back to NTP then local."""
-        synced = self.sync_clock_from_controller(allow_update=allow_update)
+        synced = self.sync_clock_from_controller()
         if synced is not None:
             return synced
 
@@ -105,7 +103,7 @@ class DeviceInfo:
             client = ntplib.NTPClient()
             resp = client.request(self.ntp_server, version=3, timeout=2.5)
             with self._sync_lock:
-                if allow_update is not None and not allow_update():
+                if self._allow_clock_update is not None and not self._allow_clock_update():
                     return self.clock_offset_seconds
                 self.clock_offset_seconds = float(resp.offset)
                 self.clock_source = f"ntp:{self.ntp_server}"
@@ -117,7 +115,7 @@ class DeviceInfo:
             pass
 
         with self._sync_lock:
-            if allow_update is not None and not allow_update():
+            if self._allow_clock_update is not None and not self._allow_clock_update():
                 return self.clock_offset_seconds
             self.clock_offset_seconds = 0.0
             self.clock_source = "local"
@@ -141,7 +139,16 @@ class DeviceInfo:
         now_mono = time.monotonic()
         if self._last_sync_monotonic is not None and (now_mono - self._last_sync_monotonic) < interval:
             return False
-        self.sync_clock(allow_update=idle_check)
+        prev_cb = self._allow_clock_update
+        if prev_cb is None:
+            self._allow_clock_update = idle_check
+        try:
+            self.sync_clock()
+        finally:
+            if prev_cb is None:
+                self._allow_clock_update = None
+            if self._last_sync_monotonic is None:
+                self._last_sync_monotonic = time.monotonic()
         return True
 
     def synchronized_now(self) -> datetime:

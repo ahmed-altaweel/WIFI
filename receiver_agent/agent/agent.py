@@ -36,6 +36,7 @@ class ReceiverAgent:
             controller_url=config.controller_url,
             ntp_server=config.ntp_server,
             local_data_dir=config.local_data_dir,
+            allow_clock_update=self._is_recording_idle,
         )
         self.scanner = NetworkScanner(
             preferred_interface=config.preferred_interface,
@@ -153,6 +154,8 @@ class ReceiverAgent:
 
             self._check_start_cancelled()
             self.device_info.sync_clock()
+            if self.device_info._last_sync_monotonic is None:
+                self.device_info._last_sync_monotonic = time.monotonic()
             self._cached_adapter_name = self.scanner.adapter_name()
             self._cached_mac_address = self.scanner.mac_address()
             with self._metrics_lock:
@@ -274,7 +277,7 @@ class ReceiverAgent:
 
     def _on_mqtt_connected(self) -> None:
         if self._is_recording_idle() and self.device_info.clock_source != "controller_http":
-            self.device_info.sync_clock_from_controller(timeout=1.5, allow_update=self._is_recording_idle)
+            self.device_info.sync_clock_from_controller(timeout=1.5)
         self._cached_adapter_name = self.scanner.adapter_name()
         self._cached_mac_address = self.scanner.mac_address()
         reg_payload = self.device_info.collect_registration_info(
@@ -381,7 +384,7 @@ class ReceiverAgent:
         try:
             if action == "refresh_info":
                 if self._is_recording_idle():
-                    self.device_info.sync_clock(allow_update=self._is_recording_idle)
+                    self.device_info.sync_clock()
                 self._on_mqtt_connected()
                 if cmd_id:
                     self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
