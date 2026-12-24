@@ -342,6 +342,17 @@ class CommunicationManager:
                 details={"recording_id": recording_id, "session_id": session_id},
             )
 
+        elif event_type == "upload_error" or (
+            event_type == "error" and str(payload.get("error") or "").startswith("Upload failed")
+        ):
+            err = payload.get("error", "Unknown upload error")
+            await self.ws_manager.emit_activity(
+                "upload_failed",
+                f"Upload failed on '{device_id}': {err}",
+                device_id=device_id,
+                details={"recording_id": recording_id, "session_id": session_id},
+            )
+
         elif event_type == "error":
             err = payload.get("error", "Unknown device error")
             with self.db_manager.session() as db:

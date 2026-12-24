@@ -148,7 +148,7 @@ class ReceiverAgent:
     def _handle_upload_status(self, state: str, details: Dict[str, Any]) -> None:
         self._upload_status = state
         if state == "Error":
-            self.comm.publish("events", {"event": "error", **details})
+            self.comm.publish("events", {"event": "upload_error", **details})
 
     def _heartbeat_loop(self) -> None:
         while not self._stop_event.is_set():
