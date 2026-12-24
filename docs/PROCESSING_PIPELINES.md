@@ -55,3 +55,23 @@ Source: `wifi_localization_analysis_and_tracking_(2).ipynb`
 - Areas not crossed by any TX-RX link cannot be measured or localized.
 - In Sonar visualization, the radius (`Range_m`) is the geometric Euclidean distance from `SONAR_ORIGIN`, **not** a measured wireless propagation / Time-of-Flight distance.
 - Without an independent Ground Truth reference file, confirmed tracks and spatial clusters indicate repeated signal disturbances rather than verified human identities.
+
+## 4. Verified Algorithm Inventory & Existing Test Baseline (P0-1)
+
+A full repository, git history (`3ed183d` through `9a6f5c5`), and historical notebook search (`wifi_localization_analysis_and_tracking_(2).ipynb` [62 cells] and `wifi_localization_v5 (1).ipynb` [9 cells] from commit `ad881eb`) was performed using search terms `multi-resolution`, `multi_resolution`, `multiresolution`, `regularized`, `least_squares`, `least squares`, `lstsq`, `ridge`, `tikhonov`, `tomograph`, `RTI`, and `wifi_rssi_logger`.
+
+- **Confirmed Present (Protected):**
+  1. **Original Localization** — `find_sources_original`, `heat_from`, `refine`, `vectors` in `central_controller/backend/app/processing/pipeline_b/math_core.py` and `st_original_loc` in `central_controller/backend/app/processing/pipeline_b/engine.py`.
+  2. **Improved Multi-Source Localization** — `proposed_heat`, `local_peaks`, `extract_improved`, `independent_links` in `central_controller/backend/app/processing/pipeline_b/math_core.py` and `_run_improved_variant` / `st_improved_loc` / `st_parameter_sweep` in `central_controller/backend/app/processing/pipeline_b/engine.py` (weight models: `excess`, `fresnel`; strategies: `local`, `nms`, `soft`).
+  3. **V5 Joint Localization** — `bin_links`, `Detector`, `joint_gain`, `joint`, `run_v5`, `compute_v5_heatmap`, `Tracks` in `central_controller/backend/app/processing/pipeline_a/engine.py`.
+- **Confirmed Absent:**
+  - *Multi-Resolution Grid Localization*: not found in source, git history, or notebooks.
+  - *Regularized Least Squares / Ridge / Tikhonov*: not found in source, git history, or notebooks.
+  - *Radio Tomographic Imaging (RTI)*: not found in source, git history, or notebooks.
+  - `wifi_rssi_logger.py`: not found in working tree or git history.
+- **Existing Automated Test Inventory (24 tests, all passing prior to Phase 0 edits):**
+  - `receiver_agent/tests/test_receiver_agent.py` (11 unit tests)
+  - `integration_tests/test_end_to_end.py` (2 integration tests)
+  - `integration_tests/test_processing_pipelines.py` (5 pipeline & API tests)
+  - `integration_tests/test_schema_distribution_and_timeouts.py` (2 MQTT/WebSocket timeout tests)
+  - `integration_tests/test_schemas_and_security.py` (4 schema & security tests)
