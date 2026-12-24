@@ -71,6 +71,15 @@ def test_p1_3_backend_treats_upload_error_and_legacy_upload_failed_as_activity_o
                     schema_version=1,
                 )
             )
+            db.add(
+                RecordingORM(
+                    recording_id="rec-active",
+                    session_id="sess-ev",
+                    device_id="rx-ev",
+                    status="Recording",
+                    schema_version=1,
+                )
+            )
 
         # 1. Distinct upload_error event leaves recording Stopped and device Idle
         asyncio.run(
@@ -107,7 +116,8 @@ def test_p1_3_backend_treats_upload_error_and_legacy_upload_failed_as_activity_o
         recent = container.ws_manager.get_recent_activity(limit=10)
         assert len([a for a in recent if a["event_type"] == "upload_failed"]) == 2
 
-        # 3. Genuine device/capture error still marks recording and device as Error
+        # 3. Genuine device/capture error marks an active recording and device as Error,
+        # while terminal Stopped recordings remain untouched.
         asyncio.run(
             container.comm_manager._handle_device_event(
                 "rx-ev",
@@ -119,10 +129,23 @@ def test_p1_3_backend_treats_upload_error_and_legacy_upload_failed_as_activity_o
                 },
             )
         )
+        asyncio.run(
+            container.comm_manager._handle_device_event(
+                "rx-ev",
+                {
+                    "event": "error",
+                    "recording_id": "rec-active",
+                    "session_id": "sess-ev",
+                    "error": "Wi-Fi scan failed: adapter unavailable",
+                },
+            )
+        )
         with container.db_manager.session() as db:
-            rec = container.comm_manager.session_repo.get_recording(db, "rec-ev")
+            rec_stopped = container.comm_manager.session_repo.get_recording(db, "rec-ev")
+            rec_active = container.comm_manager.session_repo.get_recording(db, "rec-active")
             dev = container.comm_manager.device_repo.get(db, "rx-ev")
-            assert rec is not None and rec.status == "Error"
+            assert rec_stopped is not None and rec_stopped.status == "Stopped"
+            assert rec_active is not None and rec_active.status == "Error"
             assert dev is not None and dev.status == "Error"
     finally:
         container.db_manager.close()
