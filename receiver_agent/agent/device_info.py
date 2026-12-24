@@ -6,10 +6,11 @@ import logging
 import platform
 import shutil
 import socket
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -22,14 +23,24 @@ logger = logging.getLogger("vtw.agent.device_info")
 class DeviceInfo:
     """Collects local host metadata, controller/NTP time offset, controller timezone, and adapter summary."""
 
-    def __init__(self, device_id: str, controller_url: str, ntp_server: str = "pool.ntp.org", local_data_dir: Optional[Path] = None):
+    def __init__(
+        self,
+        device_id: str,
+        controller_url: str,
+        ntp_server: str = "pool.ntp.org",
+        local_data_dir: Optional[Path] = None,
+        resync_interval_seconds: float = 300.0,
+    ):
         self.device_id = device_id
         self.controller_url = controller_url.rstrip("/")
         self.ntp_server = ntp_server
         self.local_data_dir = local_data_dir or Path("ReceiverData")
+        self.resync_interval_seconds = float(resync_interval_seconds)
         self.clock_offset_seconds: float = 0.0
         self.clock_source: str = "local"
         self.last_sync_at: Optional[datetime] = None
+        self._last_sync_monotonic: Optional[float] = None
+        self._sync_lock = threading.RLock()
         local_offset = datetime.now().astimezone().utcoffset()
         self.controller_utc_offset_seconds: int = (
             int(round(local_offset.total_seconds())) if local_offset is not None else 0
@@ -45,7 +56,11 @@ class DeviceInfo:
         self.controller_utc_offset_seconds = int(offset_seconds)
         self.controller_tz = timezone(timedelta(seconds=self.controller_utc_offset_seconds))
 
-    def sync_clock_from_controller(self, timeout: float = 3.0) -> Optional[float]:
+    def sync_clock_from_controller(
+        self,
+        timeout: float = 3.0,
+        allow_update: Optional[Callable[[], bool]] = None,
+    ) -> Optional[float]:
         """Synchronize clock offset and local timezone directly from the Central Controller."""
         try:
             t0 = time.time()
@@ -56,28 +71,32 @@ class DeviceInfo:
                     data = r.json()
                     server_epoch = float(data["epoch_seconds"])
                     rtt_mid = (t0 + t1) / 2.0
-                    self.clock_offset_seconds = server_epoch - rtt_mid
-                    if "utc_offset_seconds" in data and data["utc_offset_seconds"] is not None:
-                        self.set_controller_utc_offset(int(data["utc_offset_seconds"]))
-                    elif data.get("local_iso"):
-                        parsed_local = datetime.fromisoformat(str(data["local_iso"]))
-                        if parsed_local.utcoffset() is not None:
-                            self.set_controller_utc_offset(int(round(parsed_local.utcoffset().total_seconds())))
-                    self.clock_source = "controller_http"
-                    self.last_sync_at = datetime.now(timezone.utc)
-                    logger.info(
-                        "Clock synced via controller (offset=%.4fs, controller_utc_offset=%ds)",
-                        self.clock_offset_seconds,
-                        self.controller_utc_offset_seconds,
-                    )
-                    return self.clock_offset_seconds
+                    with self._sync_lock:
+                        if allow_update is not None and not allow_update():
+                            return None
+                        self.clock_offset_seconds = server_epoch - rtt_mid
+                        if "utc_offset_seconds" in data and data["utc_offset_seconds"] is not None:
+                            self.set_controller_utc_offset(int(data["utc_offset_seconds"]))
+                        elif data.get("local_iso"):
+                            parsed_local = datetime.fromisoformat(str(data["local_iso"]))
+                            if parsed_local.utcoffset() is not None:
+                                self.set_controller_utc_offset(int(round(parsed_local.utcoffset().total_seconds())))
+                        self.clock_source = "controller_http"
+                        self.last_sync_at = datetime.now(timezone.utc)
+                        self._last_sync_monotonic = time.monotonic()
+                        logger.info(
+                            "Clock synced via controller (offset=%.4fs, controller_utc_offset=%ds)",
+                            self.clock_offset_seconds,
+                            self.controller_utc_offset_seconds,
+                        )
+                        return self.clock_offset_seconds
         except Exception as exc:
             logger.debug("Controller clock sync unavailable: %s", exc)
         return None
 
-    def sync_clock(self) -> float:
+    def sync_clock(self, allow_update: Optional[Callable[[], bool]] = None) -> float:
         """Sync clock and timezone from Central Controller first, falling back to NTP then local."""
-        synced = self.sync_clock_from_controller()
+        synced = self.sync_clock_from_controller(allow_update=allow_update)
         if synced is not None:
             return synced
 
@@ -85,18 +104,45 @@ class DeviceInfo:
             import ntplib
             client = ntplib.NTPClient()
             resp = client.request(self.ntp_server, version=3, timeout=2.5)
-            self.clock_offset_seconds = float(resp.offset)
-            self.clock_source = f"ntp:{self.ntp_server}"
-            self.last_sync_at = datetime.now(timezone.utc)
-            logger.info("Clock synced via %s (offset=%.4fs)", self.clock_source, self.clock_offset_seconds)
-            return self.clock_offset_seconds
+            with self._sync_lock:
+                if allow_update is not None and not allow_update():
+                    return self.clock_offset_seconds
+                self.clock_offset_seconds = float(resp.offset)
+                self.clock_source = f"ntp:{self.ntp_server}"
+                self.last_sync_at = datetime.now(timezone.utc)
+                self._last_sync_monotonic = time.monotonic()
+                logger.info("Clock synced via %s (offset=%.4fs)", self.clock_source, self.clock_offset_seconds)
+                return self.clock_offset_seconds
         except Exception:
             pass
 
-        self.clock_offset_seconds = 0.0
-        self.clock_source = "local"
-        self.last_sync_at = datetime.now(timezone.utc)
-        return 0.0
+        with self._sync_lock:
+            if allow_update is not None and not allow_update():
+                return self.clock_offset_seconds
+            self.clock_offset_seconds = 0.0
+            self.clock_source = "local"
+            self.last_sync_at = datetime.now(timezone.utc)
+            self._last_sync_monotonic = time.monotonic()
+            logger.warning(
+                "Clock synchronization unavailable via controller or NTP; falling back to local clock (timestamps may drift)."
+            )
+            return 0.0
+
+    def resync_if_idle(
+        self,
+        is_idle: bool | Callable[[], bool],
+        interval_seconds: Optional[float] = None,
+    ) -> bool:
+        """Periodically resynchronize the clock only while the receiver is idle."""
+        idle_check = is_idle if callable(is_idle) else (lambda: bool(is_idle))
+        if not idle_check():
+            return False
+        interval = self.resync_interval_seconds if interval_seconds is None else float(interval_seconds)
+        now_mono = time.monotonic()
+        if self._last_sync_monotonic is not None and (now_mono - self._last_sync_monotonic) < interval:
+            return False
+        self.sync_clock(allow_update=idle_check)
+        return True
 
     def synchronized_now(self) -> datetime:
         return datetime.fromtimestamp(time.time() + self.clock_offset_seconds, tz=self.controller_tz)

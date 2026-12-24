@@ -161,7 +161,7 @@ class ReceiverAgentGUI:
         self._log_buffer: Deque[str] = deque(maxlen=1500)
         self._gui_log_handler = _QueueLogHandler(self._log_queue)
         self._auto_scroll = True
-        self._token_visible = True
+        self._token_visible = False
         self._mqtt_pass_visible = False
 
         self._field_widgets: Dict[str, tk.Widget] = {}
@@ -658,12 +658,12 @@ class ReceiverAgentGUI:
         token_frame = tk.Frame(grid, bg=PALETTE["bg_surface"])
         token_frame.grid(row=1, column=0, sticky="ew", pady=4)
         self._token_entry = ttk.Entry(
-            token_frame, textvariable=self.vars["device_token"], font=("Consolas", 9)
+            token_frame, textvariable=self.vars["device_token"], show="•", font=("Consolas", 9)
         )
         self._token_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._toggle_token_btn = ttk.Button(
             token_frame,
-            text="إخفاء",
+            text="إظهار",
             width=7,
             style="Small.TButton",
             command=self._toggle_token_visibility,
@@ -1533,7 +1533,27 @@ class ReceiverAgentGUI:
         self._starting = False
         if self._closing or (cancel_event and cancel_event.is_set()) or self._stopping:
             return
-        self._show_banner(f"العميل '{device_id}' يعمل الآن ويتصل بالخادم المركزي.", level="success")
+        with self._agent_lock:
+            agent = self._agent
+        snap = agent.get_ui_snapshot() if agent is not None else {}
+        recov = snap.get("recovery") or {}
+        if recov.get("recovered_recordings", 0) > 0 or recov.get("manifest_rebuilt"):
+            rec_cnt = recov.get("recovered_recordings", 0)
+            file_cnt = recov.get("recovered_files", 0)
+            self._show_banner(
+                f"العميل '{device_id}' يعمل — تمت استعادة {rec_cnt} تسجيل(ات) ({file_cnt} ملف) وإضافتها لطابور الرفع.",
+                level="warning",
+            )
+            self._append_log(
+                f"[GUI] استعادة عند التشغيل: {rec_cnt} تسجيل(ات)، {file_cnt} ملف، إعادة بناء الطابور={recov.get('manifest_rebuilt', False)}"
+            )
+        elif snap.get("clock_source") == "local":
+            self._show_banner(
+                f"العميل '{device_id}' يعمل لكن الساعة محلية (غير متزامنة) — تحقق من رابط الخادم أو NTP.",
+                level="warning",
+            )
+        else:
+            self._show_banner(f"العميل '{device_id}' يعمل الآن ويتصل بالخادم المركزي.", level="success")
 
     def _on_start_cancelled(self) -> None:
         self._starting = False
@@ -1710,17 +1730,24 @@ class ReceiverAgentGUI:
         rec = snap["recording"]
         rec_status = rec.get("status", "Idle")
         rec_id = rec.get("recording_id")
+        rec_err = rec.get("last_error")
         count = rec.get("measurement_count", 0)
         last_rssi = rec.get("last_rssi_dbm")
         rssi_str = f"{last_rssi:.1f} dBm" if last_rssi is not None else "—"
 
-        if rec_id:
-            self._tel_recording.set(f"{STATUS_LABELS_AR.get(rec_status, rec_status)} — {rec_id}")
+        if rec_status == "Error" and rec_err:
+            err_short = str(rec_err)[:42]
+            self._tel_recording.set(f"خطأ تسجيل: {err_short}")
+            self._tel_rssi.set("تحقق من بطاقة Wi-Fi والصلاحيات ثم أعد المحاولة")
         else:
-            self._tel_recording.set(STATUS_LABELS_AR.get(rec_status, rec_status))
-        self._tel_rssi.set(f"القياسات: {count}  •  آخر RSSI: {rssi_str}")
+            if rec_id:
+                self._tel_recording.set(f"{STATUS_LABELS_AR.get(rec_status, rec_status)} — {rec_id}")
+            else:
+                self._tel_recording.set(STATUS_LABELS_AR.get(rec_status, rec_status))
+            self._tel_rssi.set(f"القياسات: {count}  •  آخر RSSI: {rssi_str}")
 
         upl = snap["upload"]
+        recov = snap.get("recovery") or {}
         pending_cnt = upl.get("pending", 0) + upl.get("retry_wait", 0)
         failed_cnt = upl.get("failed", 0)
         completed_cnt = upl.get("completed", 0)
@@ -1729,9 +1756,21 @@ class ReceiverAgentGUI:
         )
         if upl.get("active") and upl.get("current_file"):
             self._tel_upload_detail.set(f"جارٍ رفع: {upl['current_file']}")
-        elif upl.get("last_error") and (upl.get("retry_wait", 0) > 0 or failed_cnt > 0):
-            err_short = str(upl["last_error"])[:48]
-            self._tel_upload_detail.set(f"آخر خطأ: {err_short}")
+        elif failed_cnt > 0:
+            err_short = str(upl.get("last_error") or "خطأ دائم")[:38]
+            self._tel_upload_detail.set(f"توقف الرفع ({err_short}) — راجع الإعدادات ثم اضغط «إعادة الرفع الآن»")
+        elif upl.get("retry_wait", 0) > 0:
+            err_short = str(upl.get("last_error") or "انقطاع مؤقت")[:38]
+            self._tel_upload_detail.set(f"انتظار إعادة المحاولة تلقائياً: {err_short}")
+        elif recov.get("recovered_recordings", 0) > 0 or recov.get("manifest_rebuilt"):
+            if pending_cnt > 0:
+                self._tel_upload_detail.set(
+                    f"تمت استعادة {recov.get('recovered_recordings', 0)} تسجيل(ات) — في انتظار الرفع"
+                )
+            else:
+                self._tel_upload_detail.set(
+                    f"تمت استعادة {recov.get('recovered_files', 0)} ملف ومزامنتها"
+                )
         else:
             self._tel_upload_detail.set("طابور الرفع متزامن")
 
@@ -1739,7 +1778,11 @@ class ReceiverAgentGUI:
         self._retry_upload_btn.configure(state=tk.NORMAL if can_retry else tk.DISABLED)
 
         offset_ms = snap.get("clock_offset_seconds", 0.0) * 1000.0
-        self._tel_resources.set(f"الساعة: {snap.get('clock_source', 'local')} ({offset_ms:+.1f}ms)")
+        clock_source = snap.get("clock_source", "local")
+        if clock_source == "local":
+            self._tel_resources.set("تحذير: الساعة محلية (غير متزامنة — تحقق من الخادم/NTP)")
+        else:
+            self._tel_resources.set(f"الساعة: {clock_source} ({offset_ms:+.1f}ms)")
 
         metrics = snap.get("metrics") or {}
         cpu = metrics.get("cpu_percent")

@@ -240,6 +240,7 @@ class ReceiverAgent:
             "mac_address": self._cached_mac_address,
             "clock_source": self.device_info.clock_source,
             "clock_offset_seconds": self.device_info.clock_offset_seconds,
+            "clock_warning": self.device_info.clock_source == "local",
             "mqtt_connected": self.comm.is_connected,
             "mqtt_last_error": self.comm.last_error,
             "mqtt_reconnect_count": self.comm.reconnect_count,
@@ -251,7 +252,14 @@ class ReceiverAgent:
             "metrics": metrics,
             "recording": rec,
             "upload": upl,
+            "recovery": self.storage.get_recovery_summary(),
         }
+
+    def _is_recording_idle(self) -> bool:
+        return (
+            self.recording_manager.status == "Idle"
+            and self.recording_manager.active_recording_id is None
+        )
 
     def _current_status(self) -> str:
         if self.recording_manager.status in ("Configuring", "Recording", "Stopping", "Error"):
@@ -265,8 +273,8 @@ class ReceiverAgent:
         return "Idle"
 
     def _on_mqtt_connected(self) -> None:
-        if self.device_info.clock_source != "controller_http":
-            self.device_info.sync_clock_from_controller(timeout=1.5)
+        if self._is_recording_idle() and self.device_info.clock_source != "controller_http":
+            self.device_info.sync_clock_from_controller(timeout=1.5, allow_update=self._is_recording_idle)
         self._cached_adapter_name = self.scanner.adapter_name()
         self._cached_mac_address = self.scanner.mac_address()
         reg_payload = self.device_info.collect_registration_info(
@@ -282,6 +290,7 @@ class ReceiverAgent:
 
     def _heartbeat_loop(self) -> None:
         while not self._stop_event.is_set():
+            self.device_info.resync_if_idle(self._is_recording_idle)
             self._cached_ip = self.device_info.get_ip_address(self.config.controller_url)
             self._cached_adapter_name = self.scanner.adapter_name()
             if self._cached_mac_address is None:
@@ -371,7 +380,8 @@ class ReceiverAgent:
 
         try:
             if action == "refresh_info":
-                self.device_info.sync_clock()
+                if self._is_recording_idle():
+                    self.device_info.sync_clock(allow_update=self._is_recording_idle)
                 self._on_mqtt_connected()
                 if cmd_id:
                     self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
