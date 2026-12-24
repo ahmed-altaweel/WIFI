@@ -41,6 +41,18 @@ export async function apiRequest(path, options = {}) {
   return data;
 }
 
+export async function fetchAuthorizedBlobUrl(url) {
+  const token = getStoredToken();
+  const res = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    throw new Error(`Media load failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
 export async function downloadAuthorizedFile(url, filename) {
   const token = getStoredToken();
   const res = await fetch(url, {

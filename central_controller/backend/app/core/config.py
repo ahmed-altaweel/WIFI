@@ -37,6 +37,7 @@ class Settings:
     storage_root: Path = field(default_factory=lambda: Path(os.getenv("VTW_STORAGE_ROOT", "data/recordings")).resolve())
     allowed_storage_roots: List[Path] = field(default_factory=list)
     upload_staging_dir: Path = field(default_factory=lambda: Path(os.getenv("VTW_UPLOAD_STAGING_DIR", "data/staging")).resolve())
+    processing_runs_dir: Path = field(default_factory=lambda: Path(os.getenv("VTW_PROCESSING_RUNS_DIR", "data/processing_runs")).resolve())
     max_upload_bytes: int = field(default_factory=lambda: int(os.getenv("VTW_MAX_UPLOAD_BYTES", str(512 * 1024 * 1024))))
 
     # Auth / JWT
@@ -73,6 +74,7 @@ class Settings:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.storage_root.mkdir(parents=True, exist_ok=True)
         self.upload_staging_dir.mkdir(parents=True, exist_ok=True)
+        self.processing_runs_dir.mkdir(parents=True, exist_ok=True)
 
         if not self.database_url:
             env_db = os.getenv("VTW_DATABASE_URL", "")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -303,3 +303,109 @@ def test_gui_log_filtering_and_dirty_state(tmp_path: Path):
         assert gui._banner_label.cget("text") == "اختبار"
     finally:
         gui.root.destroy()
+
+
+def test_data_validator_uses_target_controller_timezone():
+    schema = DataSchema.from_dict(
+        {
+            "schema_id": "tz-test",
+            "version": 1,
+            "name": "TZ Test",
+            "output_formats": ["CSV"],
+            "fields": [
+                {"name": "Timestamp", "label": "Timestamp", "data_type": "DateTime", "required": True, "source_type": "system", "source_key": "timestamp"},
+                {"name": "Day", "label": "Day", "data_type": "Date", "required": True, "source_type": "system", "source_key": "timestamp"},
+                {"name": "BSSID", "label": "BSSID", "data_type": "String", "required": True, "source_type": "wifi", "source_key": "bssid"},
+            ],
+        }
+    )
+
+    tz_plus_3 = timezone(timedelta(hours=3))
+    validator = DataValidator(schema, target_tz=tz_plus_3)
+    rec = validator.build_record(
+        {"timestamp": datetime(2026, 12, 24, 22, 15, 30, 123000, tzinfo=timezone.utc), "bssid": "aa:bb:cc:dd:ee:01"},
+        {},
+    )
+    assert rec["Timestamp"] == "2026-12-25T01:15:30.123+03:00"
+    assert rec["Day"] == "2026-12-25"
+
+    # Without target_tz, aware datetimes preserve their original timezone
+    preserving_validator = DataValidator(schema)
+    rec2 = preserving_validator.build_record(
+        {"timestamp": datetime(2026, 12, 24, 22, 15, 30, 500000, tzinfo=tz_plus_3), "bssid": "aa:bb:cc:dd:ee:01"},
+        {},
+    )
+    assert rec2["Timestamp"] == "2026-12-24T22:15:30.500+03:00"
+
+
+def test_recording_manager_records_controller_local_time_in_files(tmp_path: Path):
+    import time as time_mod
+    from agent.device_info import DeviceInfo
+    from agent.recording_manager import RecordingManager
+
+    adapter = SimulatedWiFiScannerAdapter(jitter_db=0.0)
+    scanner = NetworkScanner(adapter=adapter)
+    dev_info = DeviceInfo(device_id="rx-tz", controller_url="http://127.0.0.1:9", local_data_dir=tmp_path / "ReceiverData")
+    reader = WiFiReader(scanner, dev_info.synchronized_now)
+    storage = LocalStorageManager(tmp_path / "ReceiverData")
+
+    class _DummyUploader:
+        def notify_new_files(self):
+            pass
+
+    rm = RecordingManager(
+        device_id="rx-tz",
+        wifi_reader=reader,
+        storage=storage,
+        uploader=_DummyUploader(),
+        time_provider=dev_info.synchronized_now,
+        publish_event=lambda _ch, _p: None,
+        on_controller_tz_offset=dev_info.set_controller_utc_offset,
+    )
+
+    schema_dict = {
+        "schema_id": "vtw-default-rssi-v1",
+        "version": 1,
+        "name": "Test",
+        "output_formats": ["CSV", "JSON"],
+        "fields": [
+            {"name": "Timestamp", "label": "Timestamp", "data_type": "DateTime", "required": True, "source_type": "system", "source_key": "timestamp"},
+            {"name": "BSSID", "label": "BSSID", "data_type": "String", "required": True, "source_type": "wifi", "source_key": "bssid"},
+            {"name": "RSSI_dBm", "label": "RSSI", "data_type": "Float", "required": False, "source_type": "wifi", "source_key": "rssi_dbm"},
+        ],
+    }
+
+    # Use a distinct offset (-05:00 = -18000s) to ensure controller offset overrides host timezone
+    rm.start_recording(
+        {
+            "session_id": "sess-tz",
+            "recording_id": "rec-tz",
+            "schema": schema_dict,
+            "output_formats": ["CSV", "JSON"],
+            "networks": [{"bssid": "aa:bb:cc:dd:ee:01", "ssid": "VTW_TX1_2G", "transmitter_id": "TX1"}],
+            "recording_config": {"scan_interval_seconds": 0.05, "scan_wait_seconds": 0.01},
+            "controller_utc_offset_seconds": -18000,
+        }
+    )
+    deadline = time_mod.time() + 5.0
+    while rm.get_metrics()["measurement_count"] < 1 and time_mod.time() < deadline:
+        time_mod.sleep(0.05)
+    rm.stop_recording("sess-tz", "rec-tz")
+
+    rec_dir = tmp_path / "ReceiverData" / "sess-tz" / "rec-tz"
+    with open(rec_dir / "RSSI.csv", "r", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) >= 1
+    assert rows[0]["Timestamp"].endswith("-05:00")
+
+    json_rows = json.loads((rec_dir / "RSSI.json").read_text(encoding="utf-8"))
+    assert json_rows[0]["Timestamp"].endswith("-05:00")
+
+    meta = json.loads((rec_dir / "Recording_Metadata.json").read_text(encoding="utf-8"))
+    assert meta["created_at"].endswith("-05:00")
+    assert meta["started_at"].endswith("-05:00")
+    assert meta["stopped_at"].endswith("-05:00")
+
+    queue = storage.load_upload_queue()
+    assert len(queue) == 2
+    assert queue[0]["created_at"].endswith("-05:00")

@@ -7,7 +7,7 @@ import platform
 import shutil
 import socket
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
@@ -20,7 +20,7 @@ logger = logging.getLogger("vtw.agent.device_info")
 
 
 class DeviceInfo:
-    """Collects local host metadata, NTP/controller time offset, and adapter summary."""
+    """Collects local host metadata, controller/NTP time offset, controller timezone, and adapter summary."""
 
     def __init__(self, device_id: str, controller_url: str, ntp_server: str = "pool.ntp.org", local_data_dir: Optional[Path] = None):
         self.device_id = device_id
@@ -30,14 +30,57 @@ class DeviceInfo:
         self.clock_offset_seconds: float = 0.0
         self.clock_source: str = "local"
         self.last_sync_at: Optional[datetime] = None
+        local_offset = datetime.now().astimezone().utcoffset()
+        self.controller_utc_offset_seconds: int = (
+            int(round(local_offset.total_seconds())) if local_offset is not None else 0
+        )
+        self.controller_tz: timezone = timezone(timedelta(seconds=self.controller_utc_offset_seconds))
         try:
             import psutil
             psutil.cpu_percent(interval=None)
         except Exception:
             pass
 
+    def set_controller_utc_offset(self, offset_seconds: int) -> None:
+        self.controller_utc_offset_seconds = int(offset_seconds)
+        self.controller_tz = timezone(timedelta(seconds=self.controller_utc_offset_seconds))
+
+    def sync_clock_from_controller(self, timeout: float = 3.0) -> Optional[float]:
+        """Synchronize clock offset and local timezone directly from the Central Controller."""
+        try:
+            t0 = time.time()
+            with httpx.Client(timeout=timeout, trust_env=False) as client:
+                r = client.get(f"{self.controller_url}/api/time")
+                t1 = time.time()
+                if r.status_code == 200:
+                    data = r.json()
+                    server_epoch = float(data["epoch_seconds"])
+                    rtt_mid = (t0 + t1) / 2.0
+                    self.clock_offset_seconds = server_epoch - rtt_mid
+                    if "utc_offset_seconds" in data and data["utc_offset_seconds"] is not None:
+                        self.set_controller_utc_offset(int(data["utc_offset_seconds"]))
+                    elif data.get("local_iso"):
+                        parsed_local = datetime.fromisoformat(str(data["local_iso"]))
+                        if parsed_local.utcoffset() is not None:
+                            self.set_controller_utc_offset(int(round(parsed_local.utcoffset().total_seconds())))
+                    self.clock_source = "controller_http"
+                    self.last_sync_at = datetime.now(timezone.utc)
+                    logger.info(
+                        "Clock synced via controller (offset=%.4fs, controller_utc_offset=%ds)",
+                        self.clock_offset_seconds,
+                        self.controller_utc_offset_seconds,
+                    )
+                    return self.clock_offset_seconds
+        except Exception as exc:
+            logger.debug("Controller clock sync unavailable: %s", exc)
+        return None
+
     def sync_clock(self) -> float:
-        """Estimate clock offset via NTP first, falling back to Controller UTC endpoint."""
+        """Sync clock and timezone from Central Controller first, falling back to NTP then local."""
+        synced = self.sync_clock_from_controller()
+        if synced is not None:
+            return synced
+
         try:
             import ntplib
             client = ntplib.NTPClient()
@@ -50,29 +93,13 @@ class DeviceInfo:
         except Exception:
             pass
 
-        try:
-            t0 = time.time()
-            with httpx.Client(timeout=3.0, trust_env=False) as client:
-                r = client.get(f"{self.controller_url}/api/time")
-                t1 = time.time()
-                if r.status_code == 200:
-                    server_epoch = float(r.json()["epoch_seconds"])
-                    rtt_mid = (t0 + t1) / 2.0
-                    self.clock_offset_seconds = server_epoch - rtt_mid
-                    self.clock_source = "controller_http"
-                    self.last_sync_at = datetime.now(timezone.utc)
-                    logger.info("Clock synced via controller (offset=%.4fs)", self.clock_offset_seconds)
-                    return self.clock_offset_seconds
-        except Exception as exc:
-            logger.debug("Controller clock sync unavailable: %s", exc)
-
         self.clock_offset_seconds = 0.0
         self.clock_source = "local"
         self.last_sync_at = datetime.now(timezone.utc)
         return 0.0
 
     def synchronized_now(self) -> datetime:
-        return datetime.fromtimestamp(time.time() + self.clock_offset_seconds, tz=timezone.utc)
+        return datetime.fromtimestamp(time.time() + self.clock_offset_seconds, tz=self.controller_tz)
 
     @staticmethod
     def get_ip_address(preferred_url: Optional[str] = None) -> str:
@@ -112,12 +139,14 @@ class DeviceInfo:
             "agent_version": __version__,
             "clock_source": self.clock_source,
             "clock_offset_seconds": round(self.clock_offset_seconds, 4),
+            "controller_utc_offset_seconds": self.controller_utc_offset_seconds,
         }
 
     def collect_metrics(self) -> Dict[str, Any]:
         metrics: Dict[str, Any] = {
             "clock_source": self.clock_source,
             "clock_offset_seconds": round(self.clock_offset_seconds, 4),
+            "controller_utc_offset_seconds": self.controller_utc_offset_seconds,
         }
         try:
             usage = shutil.disk_usage(self.local_data_dir)

@@ -62,7 +62,7 @@ All device telemetry and control uses per-device topic namespaces:
 ## 3. Authenticated HTTP Upload & Time Sync APIs
 
 Device requests authenticate with `X-Device-ID` and `X-Device-Token` headers:
-- `GET /api/time` → `{"utc_iso": "...", "epoch_seconds": ...}`
+- `GET /api/time` → `{"utc_iso": "...", "local_iso": "...", "epoch_seconds": ..., "utc_offset_seconds": ..., "timezone_name": "..."}`
 - `POST /api/uploads/init` → Returns `upload_id`, `already_completed`, `uploaded_bytes` (resume offset)
 - `PUT /api/uploads/{upload_id}/chunk?offset=...` → Appends raw octet-stream chunk
 - `POST /api/uploads/{upload_id}/complete` → Verifies SHA-256 checksum and commits file to central storage

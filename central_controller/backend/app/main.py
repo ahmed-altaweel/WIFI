@@ -10,7 +10,7 @@ from typing import Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import audit, auth, devices, networks, schemas, sessions, storage, uploads, ws
+from app.api import audit, auth, devices, networks, processing, schemas, sessions, storage, uploads, ws
 from app.core.config import Settings, get_settings
 from app.core.logging_config import setup_logging
 from app.core.security import hash_password
@@ -22,6 +22,7 @@ from app.services.audit_service import AuditService
 from app.services.communication_manager import CommunicationManager
 from app.services.device_manager import DeviceManager
 from app.services.network_manager import NetworkManager
+from app.services.processing_manager import ProcessingManager
 from app.services.schema_manager import SchemaManager
 from app.services.session_manager import SessionManager
 from app.services.storage_manager import StorageManager
@@ -70,9 +71,16 @@ class ServiceContainer:
             self.comm_manager,
             self.ws_manager,
         )
+        self.processing_manager = ProcessingManager(
+            self.db_manager,
+            settings,
+            self.storage_manager,
+            self.ws_manager,
+        )
 
     def bootstrap(self) -> None:
         self.schema_manager.seed_defaults()
+        self.processing_manager.seed_defaults()
         if self.settings.initial_admin_username and self.settings.initial_admin_password:
             with self.db_manager.session() as db:
                 if self.user_repo.count(db) == 0:
@@ -109,6 +117,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         app.state.container = container
 
         loop = asyncio.get_running_loop()
+        container.processing_manager.set_event_loop(loop)
         embedded_broker: Optional[AsyncMQTTBroker] = None
         if settings.mqtt_enabled and settings.mqtt_embedded:
             store = CredentialStore(settings.mqtt_credentials_file)
@@ -142,6 +151,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         finally:
             stop_event.set()
             await monitor_task
+            container.processing_manager.shutdown()
             if settings.mqtt_enabled:
                 container.mqtt_client.stop()
             if embedded_broker is not None:
@@ -178,6 +188,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(sessions.router)
     app.include_router(uploads.router)
     app.include_router(storage.router)
+    app.include_router(processing.router)
     app.include_router(audit.router)
     app.include_router(ws.router)
 

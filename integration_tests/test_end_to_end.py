@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -182,6 +183,14 @@ def test_full_distributed_workflow_multi_receiver_concurrent_and_upload(live_sta
             rows = list(csv.DictReader(fh))
         assert len(rows) >= 2
         assert all(r["Receiver_ID"] == "rx-1" and r["Transmitter_ID"] == "TX1" for r in rows)
+
+        # Verify timestamps in recorded CSV reflect the controlling device's local timezone offset
+        time_resp = c.get("/api/time").json()
+        expected_offset_sec = int(time_resp["utc_offset_seconds"])
+        assert agent1.device_info.clock_source == "controller_http"
+        parsed_ts = datetime.fromisoformat(rows[0]["Timestamp"])
+        assert parsed_ts.utcoffset() is not None
+        assert int(round(parsed_ts.utcoffset().total_seconds())) == expected_offset_sec
 
         # 8. Duplicate upload prevention: re-init same completed file returns already_completed=True
         with httpx.Client(trust_env=False) as dev_cli:

@@ -6,7 +6,7 @@ import json
 import re
 import uuid
 from collections import OrderedDict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, tzinfo
 from typing import Any, Dict, Optional, Set, Tuple
 
 from agent.data_schema import DataSchema, SchemaField
@@ -15,8 +15,9 @@ from agent.data_schema import DataSchema, SchemaField
 class DataValidator:
     """Shapes raw Wi-Fi + session context into schema-compliant ordered records."""
 
-    def __init__(self, schema: DataSchema):
+    def __init__(self, schema: DataSchema, target_tz: Optional[tzinfo] = None):
         self.schema = schema
+        self.target_tz = target_tz
         self._seen_keys: Set[Tuple[str, str]] = set()
 
     def reset_deduplication(self) -> None:
@@ -50,7 +51,7 @@ class DataValidator:
                     record[fld.name] = None
                     continue
 
-            coerced = self._coerce_and_validate(fld, raw_val)
+            coerced = self._coerce_and_validate(fld, raw_val, target_tz=self.target_tz)
             record[fld.name] = coerced
 
         return record
@@ -67,7 +68,11 @@ class DataValidator:
         return fld.default_value
 
     @staticmethod
-    def _coerce_and_validate(fld: SchemaField, value: Any) -> Any:
+    def _coerce_and_validate(
+        fld: SchemaField,
+        value: Any,
+        target_tz: Optional[tzinfo] = None,
+    ) -> Any:
         dtype = fld.data_type
         if dtype == "String":
             val = str(value)
@@ -102,17 +107,20 @@ class DataValidator:
             raise ValueError(f"Invalid Boolean value '{value}' for field '{fld.name}'")
 
         if dtype == "DateTime":
-            dt = _normalize_datetime(value)
+            dt = _normalize_datetime(value, target_tz=target_tz)
             if fld.format == "iso8601":
                 return dt.isoformat(timespec="seconds")
             return dt.isoformat(timespec="milliseconds")
 
         if dtype == "Date":
             if isinstance(value, datetime):
-                return value.date().isoformat()
+                return _normalize_datetime(value, target_tz=target_tz).date().isoformat()
             if isinstance(value, date):
                 return value.isoformat()
-            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date().isoformat()
+            raw_str = str(value).strip()
+            if "T" in raw_str or " " in raw_str or ":" in raw_str:
+                return _normalize_datetime(raw_str, target_tz=target_tz).date().isoformat()
+            return date.fromisoformat(raw_str).isoformat()
 
         if dtype == "UUID":
             s = str(value).strip()
@@ -151,12 +159,15 @@ class DataValidator:
                     raise ValueError(f"Field '{fld.name}' value '{value}' not in allowed enum")
 
 
-def _normalize_datetime(value: Any) -> datetime:
+def _normalize_datetime(value: Any, target_tz: Optional[tzinfo] = None) -> datetime:
     if isinstance(value, datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-    dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        dt = value
+    else:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if target_tz is not None:
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=target_tz)
+        return dt.astimezone(target_tz)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=timezone.utc)
+    return dt

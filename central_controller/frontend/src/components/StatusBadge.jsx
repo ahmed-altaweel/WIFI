@@ -11,6 +11,9 @@ const STATUS_STYLE = {
   Uploading: "badge-info",
   "Upload Complete": "badge-success",
   Completed: "badge-success",
+  Running: "badge-info",
+  Skipped: "badge-warning",
+  Cancelled: "badge-neutral",
   Stopped: "badge-neutral",
   Draft: "badge-neutral",
   Ready: "badge-info",
@@ -38,6 +41,9 @@ const STATUS_LABELS = {
   Uploading: "جاري الرفع",
   "Upload Complete": "اكتمل الرفع",
   Completed: "مكتمل",
+  Running: "قيد التنفيذ",
+  Skipped: "تم التخطي",
+  Cancelled: "ملغى",
   Stopped: "متوقف",
   Draft: "مسودة",
   Ready: "جاهز",
@@ -54,7 +60,7 @@ const STATUS_LABELS = {
   pending: "قيد الانتظار",
 };
 
-const PULSING_STATUSES = new Set(["Recording", "Scanning", "Uploading", "Configuring", "Stopping"]);
+const PULSING_STATUSES = new Set(["Recording", "Scanning", "Uploading", "Configuring", "Stopping", "Running"]);
 
 export function StatusBadge({ status }) {
   const cls = STATUS_STYLE[status] || "badge-neutral";

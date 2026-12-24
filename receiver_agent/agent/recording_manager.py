@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from agent.data_schema import DataSchema
@@ -28,6 +28,7 @@ class RecordingManager:
         uploader: FileUploader,
         time_provider: Callable[[], datetime],
         publish_event: Callable[[str, Dict[str, Any]], None],
+        on_controller_tz_offset: Optional[Callable[[int], None]] = None,
     ):
         self.device_id = device_id
         self.wifi_reader = wifi_reader
@@ -35,6 +36,7 @@ class RecordingManager:
         self.uploader = uploader
         self.time_provider = time_provider
         self.publish_event = publish_event
+        self.on_controller_tz_offset = on_controller_tz_offset
 
         self._lock = threading.Lock()
         self._active_recording_id: Optional[str] = None
@@ -96,9 +98,18 @@ class RecordingManager:
                     f"Another recording '{self._active_recording_id}' is already active on this receiver."
                 )
 
+            raw_offset = payload.get("controller_utc_offset_seconds")
+            if raw_offset is not None:
+                offset_sec = int(raw_offset)
+                if self.on_controller_tz_offset is not None:
+                    self.on_controller_tz_offset(offset_sec)
+                target_tz = timezone(timedelta(seconds=offset_sec))
+            else:
+                target_tz = self.time_provider().tzinfo
+
             schema = DataSchema.from_dict(payload["schema"])
             output_formats = [str(f).upper() for f in (payload.get("output_formats") or schema.output_formats)]
-            validator = DataValidator(schema)
+            validator = DataValidator(schema, target_tz=target_tz)
 
             raw_networks = payload.get("networks") or []
             if not raw_networks:
@@ -210,7 +221,7 @@ class RecordingManager:
             if scheduled_start_raw:
                 target_dt = datetime.fromisoformat(scheduled_start_raw.replace("Z", "+00:00"))
                 if target_dt.tzinfo is None:
-                    target_dt = target_dt.replace(tzinfo=timezone.utc)
+                    target_dt = target_dt.replace(tzinfo=self.time_provider().tzinfo or timezone.utc)
                 while not self._stop_event.is_set():
                     remaining = (target_dt - self.time_provider()).total_seconds()
                     if remaining <= 0:
@@ -319,7 +330,12 @@ class RecordingManager:
                 self.storage.update_metadata(session_id, recording_id, metadata)
 
                 for out in outputs:
-                    self.storage.enqueue_upload(session_id, recording_id, out)
+                    self.storage.enqueue_upload(
+                        session_id,
+                        recording_id,
+                        out,
+                        created_at=self.time_provider().isoformat(),
+                    )
                 if outputs:
                     self.uploader.notify_new_files()
             except Exception as fin_exc:

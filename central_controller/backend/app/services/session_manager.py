@@ -309,6 +309,12 @@ class SessionManager:
             failed_devices: Dict[str, str] = {}
             pending_dispatches: List[tuple[str, str, Dict[str, object]]] = []
 
+            controller_now = datetime.now().astimezone()
+            controller_offset = controller_now.utcoffset()
+            controller_utc_offset_seconds = (
+                int(round(controller_offset.total_seconds())) if controller_offset is not None else 0
+            )
+
             for dev_id in selected:
                 dev = self.device_repo.get(db, dev_id)
                 if not dev or not dev.online:
@@ -340,6 +346,7 @@ class SessionManager:
                         "output_formats": json.loads(sess.output_formats_json),
                         "networks": net_sel.get(dev_id, []),
                         "recording_config": rec_cfg,
+                        "controller_utc_offset_seconds": controller_utc_offset_seconds,
                     }
                     cmd_resp = self.comm_manager.send_command(
                         device_id=dev_id,

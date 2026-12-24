@@ -96,8 +96,25 @@ def me(admin: str = Depends(get_current_admin)):
     return {"username": admin, "role": "admin"}
 
 
+def _format_utc_offset_name(offset_seconds: int) -> str:
+    if offset_seconds == 0:
+        return "UTC"
+    sign = "+" if offset_seconds >= 0 else "-"
+    hours, rem = divmod(abs(offset_seconds), 3600)
+    minutes = rem // 60
+    return f"UTC{sign}{hours:02d}:{minutes:02d}"
+
+
 @router.get("/time")
 def server_time():
-    """Authoritative UTC timestamp endpoint for receiver clock offset calibration."""
-    now = datetime.now(timezone.utc)
-    return {"utc_iso": now.isoformat(), "epoch_seconds": now.timestamp()}
+    """Authoritative timestamp and controller local timezone endpoint for receiver clock calibration."""
+    local_now = datetime.now().astimezone()
+    offset = local_now.utcoffset()
+    offset_seconds = int(round(offset.total_seconds())) if offset is not None else 0
+    return {
+        "utc_iso": local_now.astimezone(timezone.utc).isoformat(),
+        "local_iso": local_now.isoformat(),
+        "epoch_seconds": local_now.timestamp(),
+        "utc_offset_seconds": offset_seconds,
+        "timezone_name": _format_utc_offset_name(offset_seconds),
+    }

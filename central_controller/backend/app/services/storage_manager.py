@@ -97,7 +97,7 @@ class StorageManager:
         )
         safe_dev = sanitize_segment(device_id, fallback="unknown_device")
         safe_rec = sanitize_segment(recording_id, fallback="rec")
-        date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        date_str = datetime.now().astimezone().strftime("%Y-%m-%d")
 
         if template == DirectoryTemplate.TEMPLATE_A.value:
             rel_dir = Path(session_folder) / safe_dev

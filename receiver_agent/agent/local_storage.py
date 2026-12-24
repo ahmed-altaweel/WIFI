@@ -9,7 +9,7 @@ import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, OrderedDict
+from typing import Any, Dict, List, Optional, OrderedDict
 
 from agent.data_schema import DataSchema
 
@@ -205,6 +205,7 @@ class LocalStorageManager:
         session_id: str,
         recording_id: str,
         file_info: Dict[str, Any],
+        created_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self._queue_lock:
             queue = self.load_upload_queue()
@@ -218,7 +219,7 @@ class LocalStorageManager:
                 "size_bytes": file_info["size_bytes"],
                 "status": "pending",
                 "attempts": 0,
-                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": created_at or datetime.now().astimezone().isoformat(),
             }
             queue.append(entry)
             self.save_upload_queue(queue)

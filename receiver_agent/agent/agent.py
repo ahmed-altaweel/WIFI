@@ -64,6 +64,7 @@ class ReceiverAgent:
             uploader=self.uploader,
             time_provider=self.device_info.synchronized_now,
             publish_event=lambda ch, p: self.comm.publish(ch, p),
+            on_controller_tz_offset=self.device_info.set_controller_utc_offset,
         )
 
     def start(self) -> None:
@@ -136,6 +137,8 @@ class ReceiverAgent:
         return "Idle"
 
     def _on_mqtt_connected(self) -> None:
+        if self.device_info.clock_source != "controller_http":
+            self.device_info.sync_clock_from_controller(timeout=1.5)
         reg_payload = self.device_info.collect_registration_info(
             adapter_name=self.scanner.adapter_name(),
             mac_address=self.scanner.mac_address(),

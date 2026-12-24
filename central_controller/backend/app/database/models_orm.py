@@ -209,3 +209,64 @@ class AppSettingORM(Base):
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ProcessingConfigORM(Base):
+    __tablename__ = "processing_configs"
+
+    config_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    pipeline_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    experiment_id: Mapped[Optional[str]] = mapped_column(String(128), index=True)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ProcessingRunORM(Base):
+    __tablename__ = "processing_runs"
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    experiment_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    experiment_label: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    pipeline_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    pipeline_version: Mapped[str] = mapped_column(String(32), default="1.0", nullable=False)
+    config_id: Mapped[Optional[str]] = mapped_column(String(64))
+    config_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
+    input_files_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    ground_truth_path: Mapped[Optional[str]] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(32), default="Pending", nullable=False, index=True)
+    current_stage: Mapped[Optional[str]] = mapped_column(String(64))
+    total_stages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completed_stages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_message: Mapped[Optional[str]] = mapped_column(Text)
+    output_dir: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    started_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    duration_seconds: Mapped[Optional[float]] = mapped_column(Float)
+
+
+class ProcessingStageResultORM(Base):
+    __tablename__ = "processing_stage_results"
+    __table_args__ = (UniqueConstraint("run_id", "stage_id", name="uq_run_stage"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("processing_runs.run_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    stage_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    stage_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    stage_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="Pending", nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    duration_seconds: Mapped[Optional[float]] = mapped_column(Float)
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    artifacts_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)

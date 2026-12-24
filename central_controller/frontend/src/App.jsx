@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   Cpu,
   Database,
   HardDrive,
@@ -19,6 +20,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { DevicesPage } from "./pages/DevicesPage";
 import { LoginPage } from "./pages/LoginPage";
 import { NetworksPage } from "./pages/NetworksPage";
+import { ProcessingPage } from "./pages/ProcessingPage";
 import { SchemaDesignerPage } from "./pages/SchemaDesignerPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { StoragePage } from "./pages/StoragePage";
@@ -28,6 +30,7 @@ const NAV_ITEMS = [
   { id: "devices", label: "إدارة الأجهزة", subtitle: "تهيئة ومراقبة أجهزة الاستقبال المتصلة", icon: Cpu },
   { id: "networks", label: "اكتشاف شبكات Wi-Fi", subtitle: "مسح الشبكات وربط معرفات المرسلات لكل جهاز", icon: Wifi },
   { id: "sessions", label: "جلسات التسجيل", subtitle: "إنشاء الجلسات وتشغيل التسجيل المتزامن ومراقبته", icon: Radio },
+  { id: "processing", label: "المعالجة والتوطين", subtitle: "تشغيل خوارزميات الدفاتر العلمية ومراقبة مراحل التحليل والتتبع", icon: Activity },
   { id: "schemas", label: "مصمم بنية البيانات", subtitle: "تخصيص حقول القياس وصيغ التصدير وإصداراتها", icon: Database },
   { id: "storage", label: "التخزين والملفات", subtitle: "إدارة مجلد التخزين المركزي والملفات المرفوعة", icon: HardDrive },
   { id: "audit", label: "سجل الأوامر والمراجعة", subtitle: "تتبع تنفيذ الأوامر وسجل التدقيق الأمني", icon: Shield },
@@ -47,6 +50,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
   const [liveProgress, setLiveProgress] = useState(null);
   const [liveUploadEvent, setLiveUploadEvent] = useState(null);
   const [lastCommandEvent, setLastCommandEvent] = useState(null);
+  const [lastProcessingEvent, setLastProcessingEvent] = useState(null);
 
   const summaryTimerRef = useRef(null);
   const summaryInFlightRef = useRef(false);
@@ -145,6 +149,11 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
         if (msg.data?.status === "failed" || msg.data?.status === "timed_out") {
           scheduleSummaryRefresh();
         }
+      } else if (
+        msg.event === "processing_run_updated" ||
+        msg.event === "processing_stage_updated"
+      ) {
+        setLastProcessingEvent({ _event: msg.event, ...msg.data, _ts: Date.now() });
       }
     },
     [scheduleSummaryRefresh]
@@ -307,6 +316,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
               onRefreshAll={loadAll}
             />
           )}
+          {page === "processing" && <ProcessingPage lastProcessingEvent={lastProcessingEvent} liveUploadEvent={liveUploadEvent} />}
           {page === "schemas" && <SchemaDesignerPage schemas={schemas} onRefresh={loadAll} />}
           {page === "storage" && (
             <StoragePage

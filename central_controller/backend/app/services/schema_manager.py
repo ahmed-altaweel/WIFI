@@ -437,7 +437,7 @@ class SchemaManager:
 
     def preview_schema(self, payload: DataSchemaCreate) -> SchemaPreviewResponse:
         errors = self.validate_schema_definition(payload)
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        now_iso = datetime.now().astimezone().isoformat(timespec="milliseconds")
         sample_context = {
             "timestamp": now_iso,
             "session_id": "sess-019a4f12",
@@ -508,9 +508,9 @@ def _sample_value_for_type(data_type: FieldDataType, name: str) -> Any:
     if data_type == FieldDataType.BOOLEAN:
         return True
     if data_type == FieldDataType.DATE:
-        return datetime.now(timezone.utc).date().isoformat()
+        return datetime.now().astimezone().date().isoformat()
     if data_type == FieldDataType.DATETIME:
-        return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        return datetime.now().astimezone().isoformat(timespec="milliseconds")
     if data_type == FieldDataType.UUID:
         return str(uuid.uuid4())
     if data_type == FieldDataType.JSON:
