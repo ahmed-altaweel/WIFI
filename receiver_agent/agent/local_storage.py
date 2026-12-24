@@ -208,6 +208,7 @@ class LocalStorageManager:
         self.base_dir = Path(base_dir).resolve()
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.manifest_path = self.base_dir / "pending_uploads.json"
+        self.archive_path = self.base_dir / "completed_uploads.json"
         self._queue_lock = threading.RLock()
         self._last_recovery_summary: Dict[str, Any] = {
             "recovered_recordings": 0,
@@ -256,15 +257,143 @@ class LocalStorageManager:
             json.dumps(metadata, indent=2, ensure_ascii=False),
         )
 
+    def has_existing_recording_output(self, session_id: str, recording_id: str) -> bool:
+        """Return True if this recording_id already has finalized output or metadata on disk."""
+        safe_sess = Path(session_id).name
+        safe_rec = Path(recording_id).name
+        rec_dir = (self.base_dir / safe_sess / safe_rec).resolve()
+        if not rec_dir.is_relative_to(self.base_dir):
+            raise ValueError("Invalid session_id or recording_id path")
+        if not rec_dir.exists():
+            return False
+        for fname in ("RSSI.csv", "RSSI.json", "RSSI.jsonl"):
+            if (rec_dir / fname).exists():
+                return True
+        meta_path = rec_dir / "Recording_Metadata.json"
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(meta, dict) and (meta.get("outputs") or meta.get("stopped_at")):
+                    return True
+            except Exception:
+                return True
+        return False
+
+    def _load_completed_keys(self) -> set[tuple[str, str, str]]:
+        if not self.archive_path.exists():
+            return set()
+        try:
+            archived = json.loads(self.archive_path.read_text(encoding="utf-8"))
+            if not isinstance(archived, list):
+                return set()
+            return {
+                (
+                    str(item.get("session_id") or ""),
+                    str(item.get("recording_id") or ""),
+                    str(item.get("filename") or ""),
+                )
+                for item in archived
+                if isinstance(item, dict)
+            }
+        except Exception:
+            return set()
+
+    def _backup_corrupt_manifest(self) -> Optional[Path]:
+        if not self.manifest_path.exists():
+            return None
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = self.manifest_path.with_name(
+            f"{self.manifest_path.name}.corrupt.{stamp}.{os.getpid()}"
+        )
+        idx = 1
+        while backup.exists():
+            backup = self.manifest_path.with_name(
+                f"{self.manifest_path.name}.corrupt.{stamp}.{os.getpid()}.{idx}"
+            )
+            idx += 1
+        os.replace(self.manifest_path, backup)
+        return backup
+
+    def _rebuild_upload_queue_from_metadata(self) -> List[Dict[str, Any]]:
+        rebuilt: List[Dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+        completed_keys = self._load_completed_keys()
+
+        if self.base_dir.exists():
+            for session_dir in sorted(self.base_dir.iterdir()):
+                if not session_dir.is_dir() or session_dir.name.startswith("."):
+                    continue
+                for rec_dir in sorted(session_dir.iterdir()):
+                    if not rec_dir.is_dir() or rec_dir.name.startswith("."):
+                        continue
+                    meta_path = rec_dir / "Recording_Metadata.json"
+                    if not meta_path.exists():
+                        continue
+                    try:
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if not isinstance(meta, dict):
+                        continue
+                    session_id = str(meta.get("session_id") or session_dir.name)
+                    recording_id = str(meta.get("recording_id") or rec_dir.name)
+                    created_at = str(
+                        meta.get("stopped_at")
+                        or meta.get("created_at")
+                        or datetime.now(timezone.utc).isoformat()
+                    )
+                    outputs = meta.get("outputs") or []
+                    if not isinstance(outputs, list):
+                        continue
+                    for out in outputs:
+                        if not isinstance(out, dict):
+                            continue
+                        fname = str(out.get("filename") or "")
+                        if not fname:
+                            continue
+                        key = (session_id, recording_id, fname)
+                        if key in seen or key in completed_keys:
+                            continue
+                        file_path = rec_dir / fname
+                        if not file_path.exists():
+                            continue
+                        seen.add(key)
+                        rebuilt.append(
+                            {
+                                "session_id": session_id,
+                                "recording_id": recording_id,
+                                "filename": fname,
+                                "format": str(out.get("format") or Path(fname).suffix.lstrip(".").upper()),
+                                "path": str(file_path),
+                                "checksum": str(out.get("checksum") or compute_sha256(file_path)),
+                                "size_bytes": int(out.get("size_bytes") or file_path.stat().st_size),
+                                "status": "pending",
+                                "attempts": 0,
+                                "created_at": created_at,
+                            }
+                        )
+        self.save_upload_queue(rebuilt)
+        self._last_recovery_summary["manifest_rebuilt"] = True
+        self._last_recovery_summary["last_recovery_at"] = datetime.now(timezone.utc).isoformat()
+        return rebuilt
+
     def load_upload_queue(self) -> List[Dict[str, Any]]:
         with self._queue_lock:
             if not self.manifest_path.exists():
                 return []
             try:
                 data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-                return data if isinstance(data, list) else []
-            except Exception:
-                return []
+                if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+                    raise ValueError("Upload manifest must be a JSON list of objects")
+                return data
+            except Exception as exc:
+                backup = self._backup_corrupt_manifest()
+                logger.error(
+                    "Corrupt upload manifest detected (%s); backed up to %s and rebuilding from metadata.",
+                    exc,
+                    backup,
+                )
+                return self._rebuild_upload_queue_from_metadata()
 
     def save_upload_queue(self, items: List[Dict[str, Any]]) -> None:
         with self._queue_lock:
@@ -287,6 +416,17 @@ class LocalStorageManager:
                     and existing.get("filename") == filename
                 ):
                     return existing
+            if (session_id, recording_id, filename) in self._load_completed_keys():
+                return {
+                    "session_id": session_id,
+                    "recording_id": recording_id,
+                    "filename": filename,
+                    "format": file_info["format"],
+                    "path": str(file_info["path"]),
+                    "checksum": file_info["checksum"],
+                    "size_bytes": file_info["size_bytes"],
+                    "status": "completed",
+                }
             entry = {
                 "session_id": session_id,
                 "recording_id": recording_id,

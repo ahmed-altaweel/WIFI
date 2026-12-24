@@ -97,6 +97,10 @@ class RecordingManager:
                 raise RuntimeError(
                     f"Another recording '{self._active_recording_id}' is already active on this receiver."
                 )
+            if self.storage.has_existing_recording_output(session_id, recording_id):
+                raise RuntimeError(
+                    f"Recording '{recording_id}' already has finalized output on disk and cannot be overwritten."
+                )
 
             raw_offset = payload.get("controller_utc_offset_seconds")
             if raw_offset is not None:
