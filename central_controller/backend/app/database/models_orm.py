@@ -186,6 +186,17 @@ class RecordingORM(Base):
     stopped_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
 
 
+class RecordingStopIntentORM(Base):
+    __tablename__ = "recording_stop_intents"
+
+    recording_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    device_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+    requested_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    last_dispatched_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+
+
 class UploadORM(Base):
     __tablename__ = "uploads"
 

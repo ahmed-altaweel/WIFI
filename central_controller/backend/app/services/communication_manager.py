@@ -374,11 +374,13 @@ class CommunicationManager:
             accepted = False
             with self._state_lock, self.db_manager.session() as db:
                 rec = self.session_repo.get_recording(db, recording_id)
-                if not rec or rec.status in TERMINAL_RECORDING_STATUSES or rec.status == "Stopping":
+                intent = self.session_repo.get_stop_intent(db, recording_id)
+                if not rec or rec.status in TERMINAL_RECORDING_STATUSES or rec.status == "Stopping" or intent is not None:
                     logger.warning(
-                        "Ignoring recording_started for %s in state=%s",
+                        "Ignoring recording_started for %s in state=%s (stop_intent=%s)",
                         recording_id,
                         rec.status if rec else "missing",
+                        intent is not None,
                     )
                     return
                 updated = self.session_repo.transition_recording_status(
@@ -463,30 +465,51 @@ class CommunicationManager:
             accepted = False
             with self._state_lock, self.db_manager.session() as db:
                 rec = self.session_repo.get_recording(db, recording_id)
-                if not rec or rec.status in TERMINAL_RECORDING_STATUSES:
+                if not rec:
                     return
-                updated = self.session_repo.transition_recording_status(
-                    db,
-                    recording_id,
-                    rec_status,
-                    measurement_count=payload.get("measurement_count"),
-                    error_message=payload.get("error") if rec_status == "Error" else None,
-                    clear_error=(rec_status != "Error"),
-                    stopped_at=now,
-                )
-                if updated:
-                    accepted = True
-                    sess = self.session_repo.reconcile_session_status(db, updated.session_id)
-                    if sess:
-                        sess_broadcast = {"session_id": sess.session_id, "status": sess.status}
-                    self.device_repo.update_heartbeat(
+                had_intent = self.session_repo.clear_stop_intent(db, recording_id)
+                if rec.status in TERMINAL_RECORDING_STATUSES:
+                    # Reconciled stop confirmation after offline/timed-out stop: keep terminal Stopped, backfill count if missing.
+                    if rec.status == "Stopped" and had_intent:
+                        mc = payload.get("measurement_count")
+                        if mc is not None and (rec.measurement_count or 0) == 0:
+                            rec.measurement_count = int(mc)
+                        if payload.get("error") is None and rec.error_message and "offline" in rec.error_message.lower():
+                            rec.error_message = None
+                        self.device_repo.update_heartbeat(
+                            db,
+                            device_id,
+                            status=dev_status,
+                            recording_status=dev_status,
+                            metrics=payload.get("metrics", {}),
+                        )
+                        db.flush()
+                        accepted = True
+                    else:
+                        return
+                else:
+                    updated = self.session_repo.transition_recording_status(
                         db,
-                        device_id,
-                        status=dev_status,
-                        recording_status=dev_status,
-                        metrics=payload.get("metrics", {}),
-                        last_error=payload.get("error") if rec_status == "Error" else None,
+                        recording_id,
+                        rec_status,
+                        measurement_count=payload.get("measurement_count"),
+                        error_message=payload.get("error") if rec_status == "Error" else None,
+                        clear_error=(rec_status != "Error"),
+                        stopped_at=now,
                     )
+                    if updated:
+                        accepted = True
+                        sess = self.session_repo.reconcile_session_status(db, updated.session_id)
+                        if sess:
+                            sess_broadcast = {"session_id": sess.session_id, "status": sess.status}
+                        self.device_repo.update_heartbeat(
+                            db,
+                            device_id,
+                            status=dev_status,
+                            recording_status=dev_status,
+                            metrics=payload.get("metrics", {}),
+                            last_error=payload.get("error") if rec_status == "Error" else None,
+                        )
             if not accepted:
                 return
             await self.ws_manager.broadcast(

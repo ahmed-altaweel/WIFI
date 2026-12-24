@@ -71,6 +71,7 @@ class Settings:
     # Reliability & Timing
     heartbeat_timeout_seconds: int = field(default_factory=lambda: int(os.getenv("VTW_HEARTBEAT_TIMEOUT_SECONDS", "15")))
     command_timeout_seconds: int = field(default_factory=lambda: int(os.getenv("VTW_COMMAND_TIMEOUT_SECONDS", "10")))
+    reconcile_grace_seconds: int = field(default_factory=lambda: int(os.getenv("VTW_RECONCILE_GRACE_SECONDS", "5")))
     cors_origins: List[str] = field(
         default_factory=lambda: [
             o.strip()

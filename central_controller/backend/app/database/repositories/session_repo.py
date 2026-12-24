@@ -8,7 +8,7 @@ from typing import List, Optional
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.database.models_orm import RecordingORM, RecordingSessionORM
+from app.database.models_orm import RecordingORM, RecordingSessionORM, RecordingStopIntentORM
 
 ACTIVE_RECORDING_STATUSES = ("Configuring", "Scheduled", "Recording", "Stopping")
 TERMINAL_RECORDING_STATUSES = ("Stopped", "Error")
@@ -196,3 +196,46 @@ class SessionRepository:
 
     def touch_session_stopped_if_idle(self, db: Session, session_id: str) -> Optional[RecordingSessionORM]:
         return self.reconcile_session_status(db, session_id)
+
+    def get_stop_intent(self, db: Session, recording_id: str) -> Optional[RecordingStopIntentORM]:
+        return db.get(RecordingStopIntentORM, recording_id)
+
+    def list_stop_intents_for_device(self, db: Session, device_id: str) -> List[RecordingStopIntentORM]:
+        stmt = select(RecordingStopIntentORM).where(RecordingStopIntentORM.device_id == device_id)
+        return list(db.scalars(stmt).all())
+
+    def upsert_stop_intent(
+        self,
+        db: Session,
+        recording_id: str,
+        session_id: str,
+        device_id: str,
+        *,
+        reason: Optional[str] = None,
+        dispatched_at: Optional[datetime] = None,
+    ) -> RecordingStopIntentORM:
+        intent = db.get(RecordingStopIntentORM, recording_id)
+        if intent is None:
+            intent = RecordingStopIntentORM(
+                recording_id=recording_id,
+                session_id=session_id,
+                device_id=device_id,
+                reason=reason,
+                last_dispatched_at=dispatched_at,
+            )
+            db.add(intent)
+        else:
+            if reason is not None:
+                intent.reason = reason
+            if dispatched_at is not None:
+                intent.last_dispatched_at = dispatched_at
+        db.flush()
+        return intent
+
+    def clear_stop_intent(self, db: Session, recording_id: str) -> bool:
+        intent = db.get(RecordingStopIntentORM, recording_id)
+        if not intent:
+            return False
+        db.delete(intent)
+        db.flush()
+        return True

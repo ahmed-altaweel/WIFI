@@ -161,6 +161,8 @@ class ReceiverAgent:
                 hb_payload: Dict[str, Any] = {
                     "status": status,
                     "recording_status": self.recording_manager.status,
+                    "active_recording_id": metrics.get("active_recording_id"),
+                    "active_session_id": metrics.get("active_session_id"),
                     "metrics": metrics,
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }

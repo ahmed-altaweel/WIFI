@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -41,11 +42,14 @@ class ServiceContainer:
         self.db_manager.create_tables()
 
         self.user_repo = UserRepository()
+        self.state_lock = threading.RLock()
         self.ws_manager = WebSocketManager()
         self.audit_service = AuditService(self.db_manager)
         self.schema_manager = SchemaManager(self.db_manager)
         self.storage_manager = StorageManager(self.db_manager, settings)
-        self.device_manager = DeviceManager(self.db_manager, settings, self.ws_manager)
+        self.device_manager = DeviceManager(
+            self.db_manager, settings, self.ws_manager, state_lock=self.state_lock
+        )
         self.network_manager = NetworkManager(self.db_manager, self.ws_manager)
         self.upload_manager = UploadManager(
             self.db_manager, settings, self.storage_manager, self.ws_manager
@@ -63,7 +67,9 @@ class ServiceContainer:
             self.device_manager,
             self.network_manager,
             self.ws_manager,
+            state_lock=self.state_lock,
         )
+        self.device_manager.set_comm_manager(self.comm_manager)
         self.session_manager = SessionManager(
             self.db_manager,
             self.schema_manager,

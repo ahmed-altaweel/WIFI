@@ -6,6 +6,7 @@ import ipaddress
 import json
 import logging
 import socket
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -14,8 +15,12 @@ from urllib.parse import urlsplit
 from app.core.config import Settings
 from app.core.security import generate_device_token, hash_password, verify_password
 from app.database.connection import DatabaseManager
-from app.database.models_orm import DeviceORM
+from app.database.models_orm import DeviceORM, ensure_utc
 from app.database.repositories.device_repo import DeviceRepository
+from app.database.repositories.session_repo import (
+    SessionRepository,
+    TERMINAL_RECORDING_STATUSES,
+)
 from app.models.device import DeviceProvisionResponse, DeviceResponse
 from app.services.websocket_manager import WebSocketManager
 
@@ -98,12 +103,26 @@ def _replace_url_host(url: str, new_host: str, fallback_port: int) -> str:
 
 
 class DeviceManager:
-    def __init__(self, db_manager: DatabaseManager, settings: Settings, ws_manager: WebSocketManager):
+    def __init__(
+        self,
+        db_manager: DatabaseManager,
+        settings: Settings,
+        ws_manager: WebSocketManager,
+        state_lock: Optional[threading.RLock] = None,
+    ):
         self.db_manager = db_manager
         self.settings = settings
         self.ws_manager = ws_manager
+        self._state_lock = state_lock or threading.RLock()
         self.repo = DeviceRepository()
+        self.session_repo = SessionRepository()
+        self.comm_manager: Any = None
         self._ensure_controller_mqtt_credentials()
+
+    def set_comm_manager(self, comm_manager: Any) -> None:
+        self.comm_manager = comm_manager
+        if hasattr(comm_manager, "_state_lock"):
+            self._state_lock = comm_manager._state_lock
 
     def _ensure_controller_mqtt_credentials(self) -> None:
         cred_path = self.settings.mqtt_credentials_file
@@ -346,9 +365,199 @@ class DeviceManager:
         )
         return resp
 
+    def _reconcile_heartbeat_locked(
+        self,
+        db,
+        device_id: str,
+        payload: Dict[str, Any],
+        was_offline: bool,
+        now: datetime,
+    ) -> tuple[List[tuple[str, str, Dict[str, Any], Optional[str]]], List[Dict[str, Any]], Dict[str, str]]:
+        metrics = payload.get("metrics") or {}
+        agent_active_rec_id = payload.get("active_recording_id") or metrics.get("active_recording_id")
+        agent_rec_status = str(payload.get("recording_status") or "Idle")
+
+        grace_seconds = max(1, int(getattr(self.settings, "reconcile_grace_seconds", 5)))
+        resend_cooldown = max(1.0, min(float(self.settings.command_timeout_seconds), 5.0))
+
+        pending_stops: List[tuple[str, str, Dict[str, Any], Optional[str]]] = []
+        rec_broadcasts: List[Dict[str, Any]] = []
+        sess_broadcasts: Dict[str, str] = {}
+
+        # 1. If agent reports an active recording, reconcile against server rows and stop intents
+        if agent_active_rec_id:
+            rec = self.session_repo.get_recording(db, str(agent_active_rec_id))
+            intent = self.session_repo.get_stop_intent(db, str(agent_active_rec_id))
+            must_stop = (
+                intent is not None
+                or rec is None
+                or rec.device_id != device_id
+                or rec.status in TERMINAL_RECORDING_STATUSES
+                or rec.status == "Stopping"
+            )
+            if must_stop:
+                target_sid = (
+                    intent.session_id
+                    if intent
+                    else (rec.session_id if rec else (payload.get("active_session_id") or metrics.get("active_session_id")))
+                )
+                self.session_repo.upsert_stop_intent(
+                    db,
+                    str(agent_active_rec_id),
+                    target_sid or "",
+                    device_id,
+                    reason="reconcile_active_mismatch",
+                )
+                intent = self.session_repo.get_stop_intent(db, str(agent_active_rec_id))
+                if self.comm_manager is not None:
+                    last_disp = ensure_utc(intent.last_dispatched_at) if (intent and intent.last_dispatched_at) else None
+                    active_cmd = self.comm_manager.cmd_repo.has_active_stop_command(
+                        db, device_id, str(agent_active_rec_id), now
+                    )
+                    cooldown_ok = last_disp is None or (now - last_disp).total_seconds() >= resend_cooldown
+                    if was_offline or (not active_cmd and cooldown_ok):
+                        stop_payload = {
+                            "session_id": target_sid,
+                            "recording_id": str(agent_active_rec_id),
+                        }
+                        cmd = self.comm_manager.send_command(
+                            device_id=device_id,
+                            action="stop_recording",
+                            payload=stop_payload,
+                            session_id=target_sid,
+                            db=db,
+                            publish=False,
+                        )
+                        if rec and rec.status == "Stopping":
+                            rec.command_id = cmd.command_id
+                        if intent:
+                            intent.last_dispatched_at = now
+                        db.flush()
+                        pending_stops.append((cmd.command_id, device_id, stop_payload, target_sid))
+            elif rec.status in ("Configuring", "Scheduled") and agent_rec_status == "Recording":
+                # Missed recording_started event while disconnected -> promote cleanly
+                if self.session_repo.transition_recording_status(
+                    db,
+                    rec.recording_id,
+                    "Recording",
+                    started_at=rec.started_at or now,
+                    clear_error=True,
+                ):
+                    rec_broadcasts.append(
+                        {
+                            "recording_id": rec.recording_id,
+                            "session_id": rec.session_id,
+                            "device_id": device_id,
+                            "status": "Recording",
+                        }
+                    )
+                    sess = self.session_repo.reconcile_session_status(db, rec.session_id)
+                    if sess:
+                        sess_broadcasts[sess.session_id] = sess.status
+
+        # 2. Clear satisfied stop intents once agent confirms it is no longer recording that recording_id
+        for intent in self.session_repo.list_stop_intents_for_device(db, device_id):
+            if agent_active_rec_id and intent.recording_id == str(agent_active_rec_id):
+                continue
+            rec = self.session_repo.get_recording(db, intent.recording_id)
+            req_at = ensure_utc(intent.requested_at) or now
+            if (
+                rec is None
+                or rec.status in TERMINAL_RECORDING_STATUSES
+                or was_offline
+                or (now - req_at).total_seconds() >= grace_seconds
+            ):
+                if rec and rec.status not in TERMINAL_RECORDING_STATUSES:
+                    if self.session_repo.transition_recording_status(
+                        db,
+                        rec.recording_id,
+                        "Stopped",
+                        error_message=rec.error_message or "Closed pending stop after reconnect confirmation",
+                        stopped_at=now,
+                    ):
+                        rec_broadcasts.append(
+                            {
+                                "recording_id": rec.recording_id,
+                                "session_id": rec.session_id,
+                                "device_id": device_id,
+                                "status": "Stopped",
+                            }
+                        )
+                        sess = self.session_repo.reconcile_session_status(db, rec.session_id)
+                        if sess:
+                            sess_broadcasts[sess.session_id] = sess.status
+                self.session_repo.clear_stop_intent(db, intent.recording_id)
+
+        # 3. Close stale active server recording rows when agent is Idle / recording something else after grace period
+        for rec in self.session_repo.list_active_recordings_for_device(db, device_id):
+            if agent_active_rec_id and rec.recording_id == str(agent_active_rec_id):
+                continue
+            if not agent_active_rec_id and agent_rec_status not in ("Idle", "Error"):
+                continue
+
+            sess = self.session_repo.get_session(db, rec.session_id)
+            sched_dt = ensure_utc(sess.scheduled_start_at) if (sess and sess.scheduled_start_at) else None
+            if (
+                rec.status in ("Scheduled", "Configuring")
+                and sched_dt is not None
+                and now < sched_dt + timedelta(seconds=grace_seconds)
+            ):
+                # Safeguard: never close future scheduled recordings as stale before scheduled_start_at + grace
+                continue
+
+            if rec.status in ("Configuring", "Scheduled"):
+                cmd = (
+                    self.comm_manager.cmd_repo.get(db, rec.command_id)
+                    if (self.comm_manager is not None and rec.command_id)
+                    else None
+                )
+                if (
+                    cmd is not None
+                    and cmd.status in ("pending", "delivered", "acknowledged")
+                    and (cmd.timeout_at is None or ensure_utc(cmd.timeout_at) >= now)
+                ):
+                    continue
+                ref_ts = ensure_utc(
+                    (cmd.acked_at or cmd.sent_at) if cmd else (rec.started_at or (sess.created_at if sess else now))
+                ) or now
+            else:
+                ref_ts = ensure_utc(
+                    rec.last_reading_at or rec.started_at or (sess.started_at if sess else None) or now
+                ) or now
+
+            if (now - ref_ts).total_seconds() >= grace_seconds:
+                target_status = "Error" if agent_rec_status == "Error" else "Stopped"
+                msg = "Closed stale recording during reconnect reconciliation (agent is Idle)"
+                if self.session_repo.transition_recording_status(
+                    db,
+                    rec.recording_id,
+                    target_status,
+                    error_message=rec.error_message or msg,
+                    stopped_at=now,
+                ):
+                    self.session_repo.clear_stop_intent(db, rec.recording_id)
+                    rec_broadcasts.append(
+                        {
+                            "recording_id": rec.recording_id,
+                            "session_id": rec.session_id,
+                            "device_id": device_id,
+                            "status": target_status,
+                        }
+                    )
+                    reconciled_sess = self.session_repo.reconcile_session_status(db, rec.session_id)
+                    if reconciled_sess:
+                        sess_broadcasts[reconciled_sess.session_id] = reconciled_sess.status
+
+        return pending_stops, rec_broadcasts, sess_broadcasts
+
     async def handle_heartbeat(self, device_id: str, payload: Dict[str, Any]) -> Optional[DeviceResponse]:
         was_offline = False
-        with self.db_manager.session() as db:
+        now = datetime.now(timezone.utc)
+        pending_stops: List[tuple[str, str, Dict[str, Any], Optional[str]]] = []
+        rec_broadcasts: List[Dict[str, Any]] = []
+        sess_broadcasts: Dict[str, str] = {}
+
+        with self._state_lock, self.db_manager.session() as db:
             prev = self.repo.get(db, device_id)
             if not prev:
                 return None
@@ -361,7 +570,21 @@ class DeviceManager:
                 metrics=payload.get("metrics", {}),
                 last_error=payload.get("last_error"),
             )
+            pending_stops, rec_broadcasts, sess_broadcasts = self._reconcile_heartbeat_locked(
+                db, device_id, payload, was_offline, now
+            )
             resp = self._to_response(dev) if dev else None
+
+        if self.comm_manager is not None:
+            for cmd_id, target_dev, stop_payload, target_sid in pending_stops:
+                self.comm_manager.publish_prepared_command(
+                    command_id=cmd_id,
+                    device_id=target_dev,
+                    action="stop_recording",
+                    payload=stop_payload,
+                    session_id=target_sid,
+                )
+
         if resp:
             await self.ws_manager.broadcast("device_updated", resp.model_dump(mode="json"))
             if was_offline:
@@ -370,15 +593,31 @@ class DeviceManager:
                     f"Receiver '{device_id}' is back online.",
                     device_id=device_id,
                 )
+        for rb in rec_broadcasts:
+            await self.ws_manager.broadcast("recording_updated", rb)
+        for sid, s_status in sess_broadcasts.items():
+            await self.ws_manager.broadcast("session_updated", {"session_id": sid, "status": s_status})
         return resp
 
+    def _mark_device_offline_locked(self, db, device_id: str, reason: str) -> Optional[DeviceResponse]:
+        for rec in self.session_repo.list_active_recordings_for_device(db, device_id):
+            if rec.status == "Stopping":
+                self.session_repo.upsert_stop_intent(
+                    db,
+                    rec.recording_id,
+                    rec.session_id,
+                    device_id,
+                    reason="disconnect_during_stopping",
+                )
+        dev = self.repo.mark_offline(db, device_id, reason=reason)
+        return self._to_response(dev) if dev else None
+
     async def handle_disconnect_event(self, device_id: str, reason: str = "Connection lost") -> None:
-        with self.db_manager.session() as db:
+        with self._state_lock, self.db_manager.session() as db:
             prev = self.repo.get(db, device_id)
             if not prev or not prev.online:
                 return
-            dev = self.repo.mark_offline(db, device_id, reason=reason)
-            resp = self._to_response(dev) if dev else None
+            resp = self._mark_device_offline_locked(db, device_id, reason)
         if resp:
             await self.ws_manager.broadcast("device_updated", resp.model_dump(mode="json"))
             await self.ws_manager.emit_activity(
@@ -392,16 +631,15 @@ class DeviceManager:
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=self.settings.heartbeat_timeout_seconds)
         expired_ids: List[str] = []
         updated_responses: List[DeviceResponse] = []
-        with self.db_manager.session() as db:
+        with self._state_lock, self.db_manager.session() as db:
             for dev in self.repo.list_all(db):
                 if dev.online and dev.last_heartbeat:
-                    hb = dev.last_heartbeat
-                    if hb.tzinfo is None:
-                        hb = hb.replace(tzinfo=timezone.utc)
-                    if hb < cutoff:
-                        self.repo.mark_offline(db, dev.device_id, reason="Heartbeat timeout")
+                    hb = ensure_utc(dev.last_heartbeat)
+                    if hb is not None and hb < cutoff:
+                        resp = self._mark_device_offline_locked(db, dev.device_id, "Heartbeat timeout")
                         expired_ids.append(dev.device_id)
-                        updated_responses.append(self._to_response(dev))
+                        if resp:
+                            updated_responses.append(resp)
         for resp in updated_responses:
             await self.ws_manager.broadcast("device_updated", resp.model_dump(mode="json"))
             await self.ws_manager.emit_activity(

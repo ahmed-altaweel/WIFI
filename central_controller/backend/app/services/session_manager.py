@@ -529,6 +529,13 @@ class SessionManager:
                         error_message=rec.error_message or "Device offline when stop requested",
                         stopped_at=now,
                     )
+                    self.repo.upsert_stop_intent(
+                        db,
+                        rec.recording_id,
+                        rec.session_id,
+                        rec.device_id,
+                        reason="offline_stop",
+                    )
                     continue
 
                 if rec.status != "Stopping":
@@ -543,6 +550,14 @@ class SessionManager:
                     publish=False,
                 )
                 rec.command_id = cmd.command_id
+                self.repo.upsert_stop_intent(
+                    db,
+                    rec.recording_id,
+                    rec.session_id,
+                    rec.device_id,
+                    reason="stop_requested",
+                    dispatched_at=now,
+                )
                 db.flush()
                 stopped_cmd_ids.append(cmd.command_id)
                 pending_stops.append((cmd.command_id, rec.device_id, stop_payload))

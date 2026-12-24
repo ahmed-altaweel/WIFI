@@ -82,6 +82,30 @@ class CommandRepository:
         stmt = select(CommandORM).order_by(CommandORM.sent_at.desc()).limit(limit)
         return list(db.scalars(stmt).all())
 
+    def has_active_stop_command(self, db: Session, device_id: str, recording_id: str, now: datetime) -> bool:
+        stmt = (
+            select(CommandORM)
+            .where(
+                CommandORM.device_id == device_id,
+                CommandORM.action == "stop_recording",
+                CommandORM.status.in_(["pending", "delivered", "acknowledged"]),
+            )
+            .order_by(CommandORM.sent_at.desc())
+            .limit(20)
+        )
+        for cmd in db.scalars(stmt).all():
+            if cmd.timeout_at is not None:
+                t_at = cmd.timeout_at if cmd.timeout_at.tzinfo else cmd.timeout_at.replace(tzinfo=timezone.utc)
+                if t_at < now:
+                    continue
+            try:
+                p = json.loads(cmd.payload_json or "{}")
+            except Exception:
+                p = {}
+            if p.get("recording_id") == recording_id:
+                return True
+        return False
+
 
 class AuditRepository:
     def add(
