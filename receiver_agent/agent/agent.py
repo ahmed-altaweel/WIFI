@@ -72,6 +72,9 @@ class ReceiverAgent:
         self._stopped = False
         self.remote_disconnected = False
         self.remote_disconnect_reason = None
+        recovered = self.storage.recover_orphaned_recordings()
+        if recovered:
+            logger.info("Recovered %d orphaned recording(s) at startup.", len(recovered))
         self.device_info.sync_clock()
         self.uploader.start()
         self.comm.start()

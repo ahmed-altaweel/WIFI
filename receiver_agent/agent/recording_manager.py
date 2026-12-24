@@ -316,6 +316,15 @@ class RecordingManager:
         finally:
             try:
                 outputs = writer.finalize()
+                finalize_errors = getattr(writer, "finalize_errors", {}) or {}
+                if finalize_errors:
+                    err_detail = "; ".join(f"{fmt}: {msg}" for fmt, msg in finalize_errors.items())
+                    self._last_error = (
+                        f"{self._last_error}; Finalization failed: {err_detail}"
+                        if self._last_error
+                        else f"Finalization failed: {err_detail}"
+                    )
+                    self._status = "Error"
                 metadata["stopped_at"] = self.time_provider().isoformat()
                 metadata["measurement_count"] = self._measurement_count
                 metadata["outputs"] = [
@@ -327,6 +336,8 @@ class RecordingManager:
                     }
                     for o in outputs
                 ]
+                if finalize_errors:
+                    metadata["finalize_errors"] = dict(finalize_errors)
                 self.storage.update_metadata(session_id, recording_id, metadata)
 
                 for out in outputs:
@@ -340,6 +351,8 @@ class RecordingManager:
                     self.uploader.notify_new_files()
             except Exception as fin_exc:
                 logger.exception("Failed finalizing recording %s: %s", recording_id, fin_exc)
+                self._last_error = f"{self._last_error}; {fin_exc}" if self._last_error else str(fin_exc)
+                self._status = "Error"
 
             self.publish_event(
                 "events",

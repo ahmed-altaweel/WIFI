@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
+import logging
 import os
 import threading
 from datetime import datetime, timezone
@@ -12,6 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, OrderedDict
 
 from agent.data_schema import DataSchema
+
+logger = logging.getLogger("vtw.agent.storage")
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -50,8 +54,10 @@ class RecordingWriterSession:
         self._csv_file = None
         self._csv_writer = None
         self._jsonl_file = None
+        self._json_journal_file = None
         self._json_records: List[Dict[str, Any]] = []
         self._finalized = False
+        self.finalize_errors: Dict[str, str] = {}
 
         self.recording_dir.mkdir(parents=True, exist_ok=True)
 
@@ -65,6 +71,10 @@ class RecordingWriterSession:
         if "JSONL" in self.formats:
             jsonl_tmp = self.recording_dir / "RSSI.jsonl.tmp"
             self._jsonl_file = open(jsonl_tmp, "w", encoding="utf-8")
+
+        if "JSON" in self.formats:
+            json_journal_tmp = self.recording_dir / "RSSI.json.journal.tmp"
+            self._json_journal_file = open(json_journal_tmp, "w", encoding="utf-8")
 
     def write_record(self, record: OrderedDict[str, Any]) -> None:
         if self._finalized:
@@ -87,60 +97,106 @@ class RecordingWriterSession:
             self._jsonl_file.flush()
 
         if "JSON" in self.formats:
-            self._json_records.append(dict(record))
+            rec_dict = dict(record)
+            self._json_records.append(rec_dict)
+            if self._json_journal_file is not None:
+                self._json_journal_file.write(json.dumps(rec_dict, ensure_ascii=False) + "\n")
+                self._json_journal_file.flush()
 
     def finalize(self) -> List[Dict[str, Any]]:
         if self._finalized:
             return []
         self._finalized = True
+        self.finalize_errors = {}
         outputs: List[Dict[str, Any]] = []
 
         if self._csv_file is not None:
-            self._csv_file.flush()
-            os.fsync(self._csv_file.fileno())
-            self._csv_file.close()
-            tmp = self.recording_dir / "RSSI.csv.tmp"
-            final_csv = self.recording_dir / "RSSI.csv"
-            os.replace(tmp, final_csv)
-            outputs.append(
-                {
-                    "filename": final_csv.name,
-                    "format": "CSV",
-                    "path": final_csv,
-                    "checksum": compute_sha256(final_csv),
-                    "size_bytes": final_csv.stat().st_size,
-                }
-            )
+            try:
+                self._csv_file.flush()
+                os.fsync(self._csv_file.fileno())
+                self._csv_file.close()
+                self._csv_file = None
+                tmp = self.recording_dir / "RSSI.csv.tmp"
+                final_csv = self.recording_dir / "RSSI.csv"
+                os.replace(tmp, final_csv)
+                outputs.append(
+                    {
+                        "filename": final_csv.name,
+                        "format": "CSV",
+                        "path": final_csv,
+                        "checksum": compute_sha256(final_csv),
+                        "size_bytes": final_csv.stat().st_size,
+                    }
+                )
+            except Exception as exc:
+                self.finalize_errors["CSV"] = str(exc)
+                logger.exception("Failed finalizing CSV output in %s: %s", self.recording_dir, exc)
+            finally:
+                if self._csv_file is not None:
+                    try:
+                        self._csv_file.close()
+                    except Exception:
+                        pass
+                    self._csv_file = None
 
         if self._jsonl_file is not None:
-            self._jsonl_file.flush()
-            os.fsync(self._jsonl_file.fileno())
-            self._jsonl_file.close()
-            tmp = self.recording_dir / "RSSI.jsonl.tmp"
-            final_jsonl = self.recording_dir / "RSSI.jsonl"
-            os.replace(tmp, final_jsonl)
-            outputs.append(
-                {
-                    "filename": final_jsonl.name,
-                    "format": "JSONL",
-                    "path": final_jsonl,
-                    "checksum": compute_sha256(final_jsonl),
-                    "size_bytes": final_jsonl.stat().st_size,
-                }
-            )
+            try:
+                self._jsonl_file.flush()
+                os.fsync(self._jsonl_file.fileno())
+                self._jsonl_file.close()
+                self._jsonl_file = None
+                tmp = self.recording_dir / "RSSI.jsonl.tmp"
+                final_jsonl = self.recording_dir / "RSSI.jsonl"
+                os.replace(tmp, final_jsonl)
+                outputs.append(
+                    {
+                        "filename": final_jsonl.name,
+                        "format": "JSONL",
+                        "path": final_jsonl,
+                        "checksum": compute_sha256(final_jsonl),
+                        "size_bytes": final_jsonl.stat().st_size,
+                    }
+                )
+            except Exception as exc:
+                self.finalize_errors["JSONL"] = str(exc)
+                logger.exception("Failed finalizing JSONL output in %s: %s", self.recording_dir, exc)
+            finally:
+                if self._jsonl_file is not None:
+                    try:
+                        self._jsonl_file.close()
+                    except Exception:
+                        pass
+                    self._jsonl_file = None
 
         if "JSON" in self.formats:
-            final_json = self.recording_dir / "RSSI.json"
-            atomic_write_text(final_json, json.dumps(self._json_records, indent=2, ensure_ascii=False))
-            outputs.append(
-                {
-                    "filename": final_json.name,
-                    "format": "JSON",
-                    "path": final_json,
-                    "checksum": compute_sha256(final_json),
-                    "size_bytes": final_json.stat().st_size,
-                }
-            )
+            try:
+                if self._json_journal_file is not None:
+                    self._json_journal_file.flush()
+                    os.fsync(self._json_journal_file.fileno())
+                    self._json_journal_file.close()
+                    self._json_journal_file = None
+                final_json = self.recording_dir / "RSSI.json"
+                atomic_write_text(final_json, json.dumps(self._json_records, indent=2, ensure_ascii=False))
+                outputs.append(
+                    {
+                        "filename": final_json.name,
+                        "format": "JSON",
+                        "path": final_json,
+                        "checksum": compute_sha256(final_json),
+                        "size_bytes": final_json.stat().st_size,
+                    }
+                )
+                (self.recording_dir / "RSSI.json.journal.tmp").unlink(missing_ok=True)
+            except Exception as exc:
+                self.finalize_errors["JSON"] = str(exc)
+                logger.exception("Failed finalizing JSON output in %s: %s", self.recording_dir, exc)
+            finally:
+                if self._json_journal_file is not None:
+                    try:
+                        self._json_journal_file.close()
+                    except Exception:
+                        pass
+                    self._json_journal_file = None
 
         return outputs
 
@@ -153,6 +209,20 @@ class LocalStorageManager:
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.manifest_path = self.base_dir / "pending_uploads.json"
         self._queue_lock = threading.RLock()
+        self._last_recovery_summary: Dict[str, Any] = {
+            "recovered_recordings": 0,
+            "recovered_files": 0,
+            "manifest_rebuilt": False,
+            "last_recovery_at": None,
+            "recovery_errors": [],
+        }
+
+    def get_recovery_summary(self) -> Dict[str, Any]:
+        with self._queue_lock:
+            return {
+                **self._last_recovery_summary,
+                "recovery_errors": list(self._last_recovery_summary.get("recovery_errors", [])),
+            }
 
     def get_recording_dir(self, session_id: str, recording_id: str) -> Path:
         safe_sess = Path(session_id).name
@@ -209,10 +279,18 @@ class LocalStorageManager:
     ) -> Dict[str, Any]:
         with self._queue_lock:
             queue = self.load_upload_queue()
+            filename = file_info["filename"]
+            for existing in queue:
+                if (
+                    existing.get("session_id") == session_id
+                    and existing.get("recording_id") == recording_id
+                    and existing.get("filename") == filename
+                ):
+                    return existing
             entry = {
                 "session_id": session_id,
                 "recording_id": recording_id,
-                "filename": file_info["filename"],
+                "filename": filename,
                 "format": file_info["format"],
                 "path": str(file_info["path"]),
                 "checksum": file_info["checksum"],
@@ -274,3 +352,339 @@ class LocalStorageManager:
                 else:
                     summary["pending"] += 1
             return summary
+
+    @staticmethod
+    def _drop_incomplete_last_line_bytes(raw_bytes: bytes) -> bytes:
+        if not raw_bytes:
+            return b""
+        if not raw_bytes.endswith(b"\n"):
+            last_nl = raw_bytes.rfind(b"\n")
+            return raw_bytes[: last_nl + 1] if last_nl != -1 else b""
+        return raw_bytes
+
+    @classmethod
+    def _recover_csv_tmp(cls, rec_dir: Path) -> tuple[Optional[Dict[str, Any]], int]:
+        csv_tmp = rec_dir / "RSSI.csv.tmp"
+        final_csv = rec_dir / "RSSI.csv"
+        if final_csv.exists():
+            if csv_tmp.exists():
+                csv_tmp.unlink(missing_ok=True)
+            row_count = cls._count_csv_rows(final_csv)
+            if row_count <= 0:
+                return None, 0
+            return (
+                {
+                    "filename": final_csv.name,
+                    "format": "CSV",
+                    "path": final_csv,
+                    "checksum": compute_sha256(final_csv),
+                    "size_bytes": final_csv.stat().st_size,
+                },
+                row_count,
+            )
+        if not csv_tmp.exists():
+            return None, 0
+
+        raw_bytes = csv_tmp.read_bytes()
+        kept_bytes = cls._drop_incomplete_last_line_bytes(raw_bytes)
+        if not kept_bytes:
+            csv_tmp.unlink(missing_ok=True)
+            return None, 0
+
+        try:
+            text = kept_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            prev_nl = kept_bytes.rstrip(b"\r\n").rfind(b"\n")
+            kept_bytes = kept_bytes[: prev_nl + 1] if prev_nl != -1 else b""
+            if not kept_bytes:
+                csv_tmp.unlink(missing_ok=True)
+                return None, 0
+            try:
+                text = kept_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                csv_tmp.unlink(missing_ok=True)
+                return None, 0
+
+        rows: List[List[str]] = []
+        csv_error = False
+        reader = csv.reader(io.StringIO(text, newline=""))
+        while True:
+            try:
+                rows.append(next(reader))
+            except StopIteration:
+                break
+            except csv.Error:
+                csv_error = True
+                break
+
+        if not rows:
+            csv_tmp.unlink(missing_ok=True)
+            return None, 0
+
+        header = rows[0]
+        data_rows = rows[1:]
+        needs_rewrite = csv_error
+        if not csv_error and data_rows and len(data_rows[-1]) != len(header):
+            data_rows = data_rows[:-1]
+            needs_rewrite = True
+
+        if not data_rows:
+            csv_tmp.unlink(missing_ok=True)
+            return None, 0
+
+        if needs_rewrite:
+            with open(csv_tmp, "w", encoding="utf-8", newline="") as fh:
+                writer = csv.writer(fh, lineterminator="\r\n")
+                writer.writerow(header)
+                writer.writerows(data_rows)
+                fh.flush()
+                os.fsync(fh.fileno())
+        elif kept_bytes != raw_bytes:
+            with open(csv_tmp, "wb") as fh:
+                fh.write(kept_bytes)
+                fh.flush()
+                os.fsync(fh.fileno())
+
+        os.replace(csv_tmp, final_csv)
+        return (
+            {
+                "filename": final_csv.name,
+                "format": "CSV",
+                "path": final_csv,
+                "checksum": compute_sha256(final_csv),
+                "size_bytes": final_csv.stat().st_size,
+            },
+            len(data_rows),
+        )
+
+    @staticmethod
+    def _count_csv_rows(path: Path) -> int:
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.reader(fh))
+            return max(0, len(rows) - 1)
+        except Exception:
+            return 0
+
+    @classmethod
+    def _parse_ndjson_lines(cls, raw_bytes: bytes) -> tuple[List[bytes], List[Dict[str, Any]]]:
+        lines = raw_bytes.splitlines(keepends=True)
+        if not lines:
+            return [], []
+        last = lines[-1]
+        drop_last = False
+        if not last.endswith(b"\n"):
+            drop_last = True
+        else:
+            try:
+                parsed = json.loads(last.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    drop_last = True
+            except Exception:
+                drop_last = True
+        if drop_last:
+            lines = lines[:-1]
+
+        kept_lines: List[bytes] = []
+        records: List[Dict[str, Any]] = []
+        for raw_line in lines:
+            if not raw_line.strip():
+                continue
+            obj = json.loads(raw_line.decode("utf-8"))
+            if isinstance(obj, dict):
+                kept_lines.append(raw_line)
+                records.append(obj)
+        return kept_lines, records
+
+    @classmethod
+    def _recover_jsonl_tmp(cls, rec_dir: Path) -> tuple[Optional[Dict[str, Any]], int]:
+        jsonl_tmp = rec_dir / "RSSI.jsonl.tmp"
+        final_jsonl = rec_dir / "RSSI.jsonl"
+        if final_jsonl.exists():
+            if jsonl_tmp.exists():
+                jsonl_tmp.unlink(missing_ok=True)
+            lines = [ln for ln in final_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if not lines:
+                return None, 0
+            return (
+                {
+                    "filename": final_jsonl.name,
+                    "format": "JSONL",
+                    "path": final_jsonl,
+                    "checksum": compute_sha256(final_jsonl),
+                    "size_bytes": final_jsonl.stat().st_size,
+                },
+                len(lines),
+            )
+        if not jsonl_tmp.exists():
+            return None, 0
+
+        raw_bytes = jsonl_tmp.read_bytes()
+        kept_lines, records = cls._parse_ndjson_lines(raw_bytes)
+        if not records:
+            jsonl_tmp.unlink(missing_ok=True)
+            return None, 0
+
+        out_bytes = b"".join(kept_lines)
+        if out_bytes != raw_bytes:
+            with open(jsonl_tmp, "wb") as fh:
+                fh.write(out_bytes)
+                fh.flush()
+                os.fsync(fh.fileno())
+        os.replace(jsonl_tmp, final_jsonl)
+        return (
+            {
+                "filename": final_jsonl.name,
+                "format": "JSONL",
+                "path": final_jsonl,
+                "checksum": compute_sha256(final_jsonl),
+                "size_bytes": final_jsonl.stat().st_size,
+            },
+            len(records),
+        )
+
+    @classmethod
+    def _recover_json_journal_tmp(cls, rec_dir: Path) -> tuple[Optional[Dict[str, Any]], int]:
+        journal_tmp = rec_dir / "RSSI.json.journal.tmp"
+        final_json = rec_dir / "RSSI.json"
+        if final_json.exists():
+            try:
+                existing_records = json.loads(final_json.read_text(encoding="utf-8"))
+                if isinstance(existing_records, list) and len(existing_records) > 0:
+                    journal_tmp.unlink(missing_ok=True)
+                    return (
+                        {
+                            "filename": final_json.name,
+                            "format": "JSON",
+                            "path": final_json,
+                            "checksum": compute_sha256(final_json),
+                            "size_bytes": final_json.stat().st_size,
+                        },
+                        len(existing_records),
+                    )
+            except Exception:
+                pass
+            if not journal_tmp.exists():
+                return None, 0
+        if not journal_tmp.exists():
+            return None, 0
+
+        raw_bytes = journal_tmp.read_bytes()
+        _, records = cls._parse_ndjson_lines(raw_bytes)
+        if not records:
+            journal_tmp.unlink(missing_ok=True)
+            return None, 0
+
+        atomic_write_text(final_json, json.dumps(records, indent=2, ensure_ascii=False))
+        journal_tmp.unlink(missing_ok=True)
+        return (
+            {
+                "filename": final_json.name,
+                "format": "JSON",
+                "path": final_json,
+                "checksum": compute_sha256(final_json),
+                "size_bytes": final_json.stat().st_size,
+            },
+            len(records),
+        )
+
+    def recover_orphaned_recordings(self) -> List[Dict[str, Any]]:
+        """Finalize orphaned recording temp/journal files at startup, mark metadata recovered, and queue once."""
+        recovered_recordings: List[Dict[str, Any]] = []
+        recovered_file_count = 0
+        errors: List[str] = []
+
+        if not self.base_dir.exists():
+            return []
+
+        for session_dir in sorted(self.base_dir.iterdir()):
+            if not session_dir.is_dir() or session_dir.name.startswith("."):
+                continue
+            for rec_dir in sorted(session_dir.iterdir()):
+                if not rec_dir.is_dir() or rec_dir.name.startswith("."):
+                    continue
+
+                meta_path = rec_dir / "Recording_Metadata.json"
+                metadata: Dict[str, Any] = {}
+                if meta_path.exists():
+                    try:
+                        loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            metadata = loaded
+                    except Exception as exc:
+                        logger.warning("Unreadable metadata in %s: %s", rec_dir, exc)
+
+                if metadata.get("recovered") is True:
+                    continue
+
+                has_tmp = any(
+                    (rec_dir / name).exists()
+                    for name in ("RSSI.csv.tmp", "RSSI.jsonl.tmp", "RSSI.json.journal.tmp")
+                )
+                if not has_tmp and (not metadata or metadata.get("stopped_at")):
+                    continue
+
+                session_id = str(metadata.get("session_id") or session_dir.name)
+                recording_id = str(metadata.get("recording_id") or rec_dir.name)
+                outputs: List[Dict[str, Any]] = []
+                row_counts: List[int] = []
+
+                for fn in (self._recover_csv_tmp, self._recover_jsonl_tmp, self._recover_json_journal_tmp):
+                    try:
+                        out_info, count = fn(rec_dir)
+                        if out_info is not None:
+                            outputs.append(out_info)
+                            row_counts.append(count)
+                    except Exception as exc:
+                        msg = f"{session_id}/{recording_id}: {exc}"
+                        errors.append(msg)
+                        logger.exception("Error recovering orphaned recording %s: %s", rec_dir, exc)
+
+                recovered_at = datetime.now(timezone.utc).isoformat()
+                metadata["session_id"] = session_id
+                metadata["recording_id"] = recording_id
+                metadata["recovered"] = True
+                metadata["recovered_at"] = recovered_at
+                metadata.setdefault("stopped_at", recovered_at)
+                if row_counts:
+                    metadata["measurement_count"] = max(row_counts)
+                else:
+                    metadata.setdefault("measurement_count", 0)
+                metadata["outputs"] = [
+                    {
+                        "filename": o["filename"],
+                        "format": o["format"],
+                        "checksum": o["checksum"],
+                        "size_bytes": o["size_bytes"],
+                    }
+                    for o in outputs
+                ]
+                atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
+
+                for out in outputs:
+                    self.enqueue_upload(
+                        session_id,
+                        recording_id,
+                        out,
+                        created_at=recovered_at,
+                    )
+                    recovered_file_count += 1
+
+                recovered_recordings.append(
+                    {
+                        "session_id": session_id,
+                        "recording_id": recording_id,
+                        "outputs": list(metadata["outputs"]),
+                        "measurement_count": metadata["measurement_count"],
+                    }
+                )
+
+        with self._queue_lock:
+            self._last_recovery_summary = {
+                "recovered_recordings": len(recovered_recordings),
+                "recovered_files": recovered_file_count,
+                "manifest_rebuilt": self._last_recovery_summary.get("manifest_rebuilt", False),
+                "last_recovery_at": datetime.now(timezone.utc).isoformat() if recovered_recordings else self._last_recovery_summary.get("last_recovery_at"),
+                "recovery_errors": errors,
+            }
+        return recovered_recordings
