@@ -11,6 +11,16 @@ from sqlalchemy.orm import Session
 
 from app.database.models_orm import AppSettingORM, AuditLogORM, CommandORM, UserORM
 
+TERMINAL_COMMAND_STATUSES = ("executed", "failed", "timed_out")
+ALLOWED_COMMAND_TRANSITIONS = {
+    "pending": {"delivered", "acknowledged", "executed", "failed", "timed_out"},
+    "delivered": {"acknowledged", "executed", "failed", "timed_out"},
+    "acknowledged": {"executed", "failed", "timed_out"},
+    "executed": set(),
+    "failed": set(),
+    "timed_out": set(),
+}
+
 
 class CommandRepository:
     def create(
@@ -50,6 +60,8 @@ class CommandRepository:
         cmd = db.get(CommandORM, command_id)
         if not cmd:
             return None
+        if status not in ALLOWED_COMMAND_TRANSITIONS.get(cmd.status, set()):
+            return None
         cmd.status = status
         if error_message is not None:
             cmd.error_message = error_message
@@ -60,7 +72,7 @@ class CommandRepository:
 
     def list_pending_expired(self, db: Session, now: datetime) -> List[CommandORM]:
         stmt = select(CommandORM).where(
-            CommandORM.status.in_(["pending", "delivered"]),
+            CommandORM.status.in_(["pending", "delivered", "acknowledged"]),
             CommandORM.timeout_at.is_not(None),
             CommandORM.timeout_at < now,
         )

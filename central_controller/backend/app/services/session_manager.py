@@ -12,7 +12,11 @@ from app.database.models_orm import RecordingORM, RecordingSessionORM, ensure_ut
 from app.database.repositories.device_repo import DeviceRepository
 from app.database.repositories.network_repo import NetworkRepository
 from app.database.repositories.schema_repo import SchemaRepository
-from app.database.repositories.session_repo import SessionRepository
+from app.database.repositories.session_repo import (
+    ACTIVE_RECORDING_STATUSES,
+    SessionRepository,
+    TERMINAL_RECORDING_STATUSES,
+)
 from app.models.recording import RecordingResponse
 from app.models.session import (
     SessionCreate,
@@ -44,10 +48,51 @@ class SessionManager:
         self.storage_manager = storage_manager
         self.comm_manager = comm_manager
         self.ws_manager = ws_manager
+        self._state_lock = comm_manager._state_lock
         self.repo = SessionRepository()
         self.device_repo = DeviceRepository()
         self.network_repo = NetworkRepository()
         self.schema_repo = SchemaRepository()
+
+    def _expire_stale_active_recordings_for_device(self, db, device_id: str) -> None:
+        now = datetime.now(timezone.utc)
+        for rec in self.repo.list_active_recordings_for_device(db, device_id):
+            if rec.status not in ("Configuring", "Scheduled", "Stopping"):
+                continue
+            cmd = self.comm_manager.cmd_repo.get(db, rec.command_id) if rec.command_id else None
+            is_dead = False
+            if cmd is None:
+                is_dead = rec.status == "Configuring"
+            elif cmd.status in ("failed", "timed_out"):
+                is_dead = True
+            elif (
+                cmd.status in ("pending", "delivered", "acknowledged")
+                and cmd.timeout_at is not None
+                and cmd.timeout_at < now
+            ):
+                self.comm_manager.cmd_repo.update_status(
+                    db,
+                    cmd.command_id,
+                    "timed_out",
+                    error_message="Command acknowledgment timed out (execution status unknown)",
+                )
+                is_dead = True
+
+            if is_dead:
+                target_status = "Stopped" if rec.status == "Stopping" else "Error"
+                msg = (
+                    "Stop command timed out; device confirmation pending"
+                    if target_status == "Stopped"
+                    else "Start command failed or timed out"
+                )
+                self.repo.transition_recording_status(
+                    db,
+                    rec.recording_id,
+                    target_status,
+                    error_message=rec.error_message or msg,
+                    stopped_at=now,
+                )
+                self.repo.reconcile_session_status(db, rec.session_id)
 
     @staticmethod
     def _to_response(orm: RecordingSessionORM) -> SessionResponse:
@@ -143,12 +188,15 @@ class SessionManager:
             return self._to_response(orm)
 
     def update_session(self, session_id: str, payload: SessionUpdate) -> SessionResponse:
-        with self.db_manager.session() as db:
+        with self._state_lock, self.db_manager.session() as db:
             sess = self.repo.get_session(db, session_id)
             if not sess:
                 raise KeyError(f"Session '{session_id}' not found")
-            if sess.status == "Recording":
-                raise ValueError("Cannot edit an actively recording session. Stop recording first.")
+            recs = self.repo.list_recordings_for_session(db, session_id)
+            if sess.status in ACTIVE_RECORDING_STATUSES or any(
+                r.status in ACTIVE_RECORDING_STATUSES for r in recs
+            ):
+                raise ValueError("Cannot edit a session while any recording is active. Stop recording first.")
 
             if payload.name is not None:
                 sess.name = payload.name
@@ -185,7 +233,7 @@ class SessionManager:
         issues: List[ValidationIssue] = []
         offline_devices: List[str] = []
 
-        with self.db_manager.session() as db:
+        with self._state_lock, self.db_manager.session() as db:
             sess = self.repo.get_session(db, session_id)
             if not sess:
                 return SessionValidationResult(
@@ -261,6 +309,19 @@ class SessionManager:
                             message=f"Receiver '{dev_id}' has no selected Wi-Fi networks.",
                         )
                     )
+                self._expire_stale_active_recordings_for_device(db, dev_id)
+                other_active = self.repo.get_any_active_recording_for_device(
+                    db, dev_id, exclude_session_id=session_id
+                )
+                if other_active:
+                    issues.append(
+                        ValidationIssue(
+                            device_id=dev_id,
+                            severity="error",
+                            code="device_busy",
+                            message=f"Receiver '{dev_id}' is already active in session '{other_active.session_id}'.",
+                        )
+                    )
 
         has_errors = any(i.severity == "error" for i in issues)
         return SessionValidationResult(
@@ -280,7 +341,7 @@ class SessionManager:
                 "Wait for reconnection or pass exclude_offline=true."
             )
 
-        with self.db_manager.session() as db:
+        with self._state_lock, self.db_manager.session() as db:
             sess = self.repo.get_session(db, session_id)
             if not sess:
                 raise KeyError("Session not found")
@@ -305,7 +366,7 @@ class SessionManager:
             selected = req.device_ids or json.loads(sess.selected_receivers_json)
             net_sel = json.loads(sess.network_selections_json)
 
-            started_recordings: List[RecordingResponse] = []
+            started_rec_ids: List[str] = []
             skipped_offline: List[str] = []
             failed_devices: Dict[str, str] = {}
             pending_dispatches: List[tuple[str, str, Dict[str, object]]] = []
@@ -322,10 +383,19 @@ class SessionManager:
                     skipped_offline.append(dev_id)
                     continue
 
-                # Idempotent START: if this device already has an active recording in this session, reuse it
+                self._expire_stale_active_recordings_for_device(db, dev_id)
+                other_active = self.repo.get_any_active_recording_for_device(
+                    db, dev_id, exclude_session_id=session_id
+                )
+                if other_active:
+                    raise ValueError(
+                        f"Receiver '{dev_id}' is already active in session '{other_active.session_id}'."
+                    )
+
+                # Idempotent START: reuse only genuinely active non-expired recording in this session
                 existing_active = self.repo.get_active_recording_for_device(db, session_id, dev_id)
                 if existing_active:
-                    started_recordings.append(self._rec_to_response(existing_active))
+                    started_rec_ids.append(existing_active.recording_id)
                     continue
 
                 recording_id = f"rec-{uuid.uuid4().hex[:12]}"
@@ -359,29 +429,62 @@ class SessionManager:
                     )
                     rec.command_id = cmd_resp.command_id
                     db.flush()
-                    started_recordings.append(self._rec_to_response(rec))
+                    started_rec_ids.append(recording_id)
                     pending_dispatches.append((cmd_resp.command_id, dev_id, cmd_payload))
                 except Exception as exc:
-                    rec.status = "Error"
-                    rec.error_message = str(exc)
-                    db.flush()
+                    self.repo.transition_recording_status(
+                        db,
+                        recording_id,
+                        "Error",
+                        error_message=str(exc),
+                        stopped_at=datetime.now(timezone.utc),
+                    )
+                    started_rec_ids.append(recording_id)
                     failed_devices[dev_id] = str(exc)
 
-            if started_recordings:
-                sess.status = "Scheduled" if rec_cfg.get("scheduled_start_at") else "Configuring"
+            if started_rec_ids:
+                if rec_cfg.get("scheduled_start_at") and not failed_devices:
+                    sess.status = "Scheduled"
+                else:
+                    self.repo.reconcile_session_status(db, session_id)
+                    if sess.status == "Draft":
+                        sess.status = "Scheduled" if rec_cfg.get("scheduled_start_at") else "Configuring"
                 db.flush()
-            sess_resp = self._to_response(sess)
 
         for cmd_id, dev_id, cmd_payload in pending_dispatches:
-            self.comm_manager.publish_prepared_command(
+            published = self.comm_manager.publish_prepared_command(
                 command_id=cmd_id,
                 device_id=dev_id,
                 action="start_recording",
                 payload=cmd_payload,
                 session_id=session_id,
             )
+            if not published:
+                failed_devices[dev_id] = "MQTT broker unavailable; command not published"
+
+        with self._state_lock, self.db_manager.session() as db:
+            sess = self.repo.get_session(db, session_id)
+            if started_rec_ids and not (rec_cfg.get("scheduled_start_at") and not failed_devices):
+                self.repo.reconcile_session_status(db, session_id)
+            sess_resp = self._to_response(sess)
+            started_recordings = [
+                self._rec_to_response(r)
+                for rid in started_rec_ids
+                if (r := self.repo.get_recording(db, rid)) is not None
+            ]
 
         await self.ws_manager.broadcast("session_updated", sess_resp.model_dump(mode="json"))
+        for rec_r in started_recordings:
+            if rec_r.status == "Error":
+                await self.ws_manager.broadcast(
+                    "recording_updated",
+                    {
+                        "recording_id": rec_r.recording_id,
+                        "session_id": rec_r.session_id,
+                        "device_id": rec_r.device_id,
+                        "status": rec_r.status,
+                    },
+                )
         return {
             "session": sess_resp.model_dump(mode="json"),
             "recordings": [r.model_dump(mode="json") for r in started_recordings],
@@ -391,27 +494,45 @@ class SessionManager:
 
     async def stop_session(self, session_id: str, req: SessionStopRequest) -> Dict[str, object]:
         pending_stops: List[tuple[str, str, Dict[str, str]]] = []
-        with self.db_manager.session() as db:
+        now = datetime.now(timezone.utc)
+        with self._state_lock, self.db_manager.session() as db:
             sess = self.repo.get_session(db, session_id)
             if not sess:
                 raise KeyError("Session not found")
 
             target_ids = set(req.device_ids) if req.device_ids else None
             recs = self.repo.list_recordings_for_session(db, session_id)
-            stopped_cmds = []
+            stopped_cmd_ids: List[str] = []
             for rec in recs:
                 if target_ids is not None and rec.device_id not in target_ids:
                     continue
-                # Idempotent STOP: skip already stopped recordings
-                if rec.status in ("Stopped", "Error"):
+                # Idempotent STOP: skip terminal recordings
+                if rec.status in TERMINAL_RECORDING_STATUSES:
                     continue
+                # Idempotent STOP: skip if a non-expired stop_recording command is already active
+                if rec.status == "Stopping" and rec.command_id:
+                    existing_cmd = self.comm_manager.cmd_repo.get(db, rec.command_id)
+                    if (
+                        existing_cmd
+                        and existing_cmd.action == "stop_recording"
+                        and existing_cmd.status in ("pending", "delivered", "acknowledged")
+                        and (existing_cmd.timeout_at is None or existing_cmd.timeout_at >= now)
+                    ):
+                        continue
+
                 dev = self.device_repo.get(db, rec.device_id)
                 if not dev or not dev.online:
-                    rec.status = "Stopped"
-                    rec.stopped_at = datetime.now(timezone.utc)
-                    rec.error_message = rec.error_message or "Device offline when stop requested"
+                    self.repo.transition_recording_status(
+                        db,
+                        rec.recording_id,
+                        "Stopped",
+                        error_message=rec.error_message or "Device offline when stop requested",
+                        stopped_at=now,
+                    )
                     continue
-                rec.status = "Stopping"
+
+                if rec.status != "Stopping":
+                    self.repo.transition_recording_status(db, rec.recording_id, "Stopping")
                 stop_payload = {"session_id": session_id, "recording_id": rec.recording_id}
                 cmd = self.comm_manager.send_command(
                     device_id=rec.device_id,
@@ -421,18 +542,12 @@ class SessionManager:
                     db=db,
                     publish=False,
                 )
-                stopped_cmds.append(cmd.model_dump(mode="json"))
+                rec.command_id = cmd.command_id
+                db.flush()
+                stopped_cmd_ids.append(cmd.command_id)
                 pending_stops.append((cmd.command_id, rec.device_id, stop_payload))
 
-            if not req.device_ids:
-                if pending_stops:
-                    sess.status = "Stopping"
-                else:
-                    self.repo.touch_session_stopped_if_idle(db, session_id)
-            else:
-                self.repo.touch_session_stopped_if_idle(db, session_id)
-            db.flush()
-            sess_resp = self._to_response(sess)
+            self.repo.reconcile_session_status(db, session_id)
 
         for cmd_id, dev_id, stop_payload in pending_stops:
             self.comm_manager.publish_prepared_command(
@@ -442,6 +557,15 @@ class SessionManager:
                 payload=stop_payload,
                 session_id=session_id,
             )
+
+        with self._state_lock, self.db_manager.session() as db:
+            sess = self.repo.get_session(db, session_id)
+            sess_resp = self._to_response(sess)
+            stopped_cmds = [
+                self.comm_manager._cmd_to_response(c).model_dump(mode="json")
+                for cid in stopped_cmd_ids
+                if (c := self.comm_manager.cmd_repo.get(db, cid)) is not None
+            ]
 
         await self.ws_manager.broadcast("session_updated", sess_resp.model_dump(mode="json"))
         return {"session": sess_resp.model_dump(mode="json"), "commands": stopped_cmds}
