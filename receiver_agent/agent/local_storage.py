@@ -443,6 +443,66 @@ class LocalStorageManager:
             self.save_upload_queue(queue)
             return entry
 
+    def load_completed_archive(self) -> List[Dict[str, Any]]:
+        """Load archived completed upload records."""
+        with self._queue_lock:
+            if not self.archive_path.exists():
+                return []
+            try:
+                data = json.loads(self.archive_path.read_text(encoding="utf-8"))
+                return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+            except Exception:
+                return []
+
+    def _save_completed_archive(self, items: List[Dict[str, Any]]) -> None:
+        capped = items[-2000:] if len(items) > 2000 else items
+        atomic_write_text(self.archive_path, json.dumps(capped, indent=2, ensure_ascii=False))
+
+    def _append_to_completed_archive(self, completed_items: List[Dict[str, Any]]) -> None:
+        if not completed_items:
+            return
+        archived = self.load_completed_archive()
+        by_key: Dict[tuple[str, str, str], int] = {
+            (
+                str(it.get("session_id") or ""),
+                str(it.get("recording_id") or ""),
+                str(it.get("filename") or ""),
+            ): idx
+            for idx, it in enumerate(archived)
+        }
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for entry in completed_items:
+            archived_entry = dict(entry)
+            archived_entry["status"] = "completed"
+            archived_entry.setdefault("completed_at", now_iso)
+            key = (
+                str(archived_entry.get("session_id") or ""),
+                str(archived_entry.get("recording_id") or ""),
+                str(archived_entry.get("filename") or ""),
+            )
+            if key in by_key:
+                archived[by_key[key]] = archived_entry
+            else:
+                by_key[key] = len(archived)
+                archived.append(archived_entry)
+        self._save_completed_archive(archived)
+
+    def archive_completed_uploads(self) -> int:
+        """Move completed entries from pending_uploads.json into completed_uploads.json."""
+        with self._queue_lock:
+            queue = self.load_upload_queue()
+            remaining: List[Dict[str, Any]] = []
+            completed: List[Dict[str, Any]] = []
+            for item in queue:
+                if item.get("status") == "completed":
+                    completed.append(item)
+                else:
+                    remaining.append(item)
+            if completed:
+                self._append_to_completed_archive(completed)
+                self.save_upload_queue(remaining)
+            return len(completed)
+
     def update_upload_item(
         self,
         session_id: str,
@@ -454,6 +514,9 @@ class LocalStorageManager:
         with self._queue_lock:
             queue = self.load_upload_queue()
             updated = False
+            archive_now = updates.get("status") == "completed"
+            remaining: List[Dict[str, Any]] = []
+            newly_completed: List[Dict[str, Any]] = []
             for item in queue:
                 if (
                     item.get("session_id") == session_id
@@ -462,8 +525,14 @@ class LocalStorageManager:
                 ):
                     item.update(updates)
                     updated = True
+                    if archive_now:
+                        newly_completed.append(item)
+                        continue
+                remaining.append(item)
             if updated:
-                self.save_upload_queue(queue)
+                if newly_completed:
+                    self._append_to_completed_archive(newly_completed)
+                self.save_upload_queue(remaining)
             return updated
 
     def retry_waiting_uploads(self) -> int:
@@ -481,10 +550,17 @@ class LocalStorageManager:
             return reset_count
 
     def get_upload_summary(self) -> Dict[str, int]:
-        """Return counts of upload manifest items by status."""
+        """Return counts of upload manifest items by status (active queue + archived completed)."""
         with self._queue_lock:
             queue = self.load_upload_queue()
-            summary = {"total": len(queue), "pending": 0, "retry_wait": 0, "completed": 0, "failed": 0}
+            archived = self.load_completed_archive()
+            summary = {
+                "total": len(queue) + len(archived),
+                "pending": 0,
+                "retry_wait": 0,
+                "completed": len(archived),
+                "failed": 0,
+            }
             for item in queue:
                 st = str(item.get("status") or "pending")
                 if st in summary:
