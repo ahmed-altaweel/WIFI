@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -24,6 +25,37 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def ensure_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+class UTCDateTime(TypeDecorator):
+    """Store timestamps as UTC and always return timezone-aware UTC datetimes."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: Optional[datetime], dialect) -> Optional[datetime]:
+        if value is None:
+            return None
+        utc_val = ensure_utc(value)
+        if dialect.name == "sqlite":
+            # SQLite stores naive UTC strings; preserving this keeps legacy rows & SQL comparisons consistent.
+            return utc_val.replace(tzinfo=None)
+        return utc_val
+
+    def process_result_value(self, value: Optional[datetime], dialect) -> Optional[datetime]:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        return ensure_utc(value)
+
+
 class UserORM(Base):
     __tablename__ = "users"
 
@@ -32,7 +64,7 @@ class UserORM(Base):
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     role: Mapped[str] = mapped_column(String(32), default="admin", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
 class DeviceORM(Base):
@@ -49,14 +81,14 @@ class DeviceORM(Base):
     online: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="Disconnected", nullable=False)
     recording_status: Mapped[str] = mapped_column(String(32), default="Idle", nullable=False)
-    last_heartbeat: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    last_scan_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_heartbeat: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    last_scan_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
     last_error: Mapped[Optional[str]] = mapped_column(Text)
     metrics_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     token_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     mqtt_username: Mapped[str] = mapped_column(String(128), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class DiscoveredNetworkORM(Base):
@@ -72,7 +104,7 @@ class DiscoveredNetworkORM(Base):
     channel: Mapped[Optional[int]] = mapped_column(Integer)
     band: Mapped[Optional[str]] = mapped_column(String(32))
     security: Mapped[Optional[str]] = mapped_column(String(64))
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
 class TransmitterMappingORM(Base):
@@ -86,7 +118,7 @@ class TransmitterMappingORM(Base):
     transmitter_id: Mapped[Optional[str]] = mapped_column(String(64))
     selected: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notes: Mapped[Optional[str]] = mapped_column(String(256))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class DataSchemaORM(Base):
@@ -99,8 +131,8 @@ class DataSchemaORM(Base):
     is_system_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     fields_json: Mapped[str] = mapped_column(Text, nullable=False)
     output_formats_json: Mapped[str] = mapped_column(Text, default='["CSV"]', nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class SchemaVersionORM(Base):
@@ -113,7 +145,7 @@ class SchemaVersionORM(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     fields_json: Mapped[str] = mapped_column(Text, nullable=False)
     output_formats_json: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
 class RecordingSessionORM(Base):
@@ -130,10 +162,10 @@ class RecordingSessionORM(Base):
     network_selections_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     recording_config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     storage_config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
-    scheduled_start_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    stopped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    scheduled_start_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    stopped_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
 
 
 class RecordingORM(Base):
@@ -147,11 +179,11 @@ class RecordingORM(Base):
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
     measurement_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_rssi_dbm: Mapped[Optional[float]] = mapped_column(Float)
-    last_reading_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_reading_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
     error_message: Mapped[Optional[str]] = mapped_column(Text)
     local_path: Mapped[Optional[str]] = mapped_column(Text)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    stopped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    stopped_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
 
 
 class UploadORM(Base):
@@ -171,8 +203,8 @@ class UploadORM(Base):
     destination_path: Mapped[Optional[str]] = mapped_column(Text)
     error_message: Mapped[Optional[str]] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
 
 
 class CommandORM(Base):
@@ -185,9 +217,9 @@ class CommandORM(Base):
     payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     error_message: Mapped[Optional[str]] = mapped_column(Text)
-    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    acked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    timeout_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    acked_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    timeout_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
 
 
 class AuditLogORM(Base):
@@ -200,7 +232,7 @@ class AuditLogORM(Base):
     target_id: Mapped[Optional[str]] = mapped_column(String(128))
     details_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     ip_address: Mapped[Optional[str]] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False, index=True)
 
 
 class AppSettingORM(Base):
@@ -208,7 +240,7 @@ class AppSettingORM(Base):
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class ProcessingConfigORM(Base):
@@ -222,8 +254,8 @@ class ProcessingConfigORM(Base):
     config_json: Mapped[str] = mapped_column(Text, nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class ProcessingRunORM(Base):
@@ -246,9 +278,9 @@ class ProcessingRunORM(Base):
     output_dir: Mapped[str] = mapped_column(Text, default="", nullable=False)
     summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     started_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False, index=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    finished_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
     duration_seconds: Mapped[Optional[float]] = mapped_column(Float)
 
 
@@ -265,8 +297,8 @@ class ProcessingStageResultORM(Base):
     stage_name: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="Pending", nullable=False)
     reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    finished_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
     duration_seconds: Mapped[Optional[float]] = mapped_column(Float)
     metrics_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     artifacts_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)

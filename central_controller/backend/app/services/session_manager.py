@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from app.database.connection import DatabaseManager
-from app.database.models_orm import RecordingORM, RecordingSessionORM
+from app.database.models_orm import RecordingORM, RecordingSessionORM, ensure_utc
 from app.database.repositories.device_repo import DeviceRepository
 from app.database.repositories.network_repo import NetworkRepository
 from app.database.repositories.schema_repo import SchemaRepository
@@ -137,7 +137,7 @@ class SessionManager:
                 network_selections_json=json.dumps(net_sel),
                 recording_config_json=json.dumps(payload.recording_config.model_dump(mode="json")),
                 storage_config_json=json.dumps(payload.storage_config.model_dump(mode="json")),
-                scheduled_start_at=payload.recording_config.scheduled_start_at,
+                scheduled_start_at=ensure_utc(payload.recording_config.scheduled_start_at),
             )
             self.repo.create_session(db, orm)
             return self._to_response(orm)
@@ -170,7 +170,7 @@ class SessionManager:
                 sess.output_formats_json = json.dumps([f.value for f in payload.output_formats])
             if payload.recording_config is not None:
                 sess.recording_config_json = json.dumps(payload.recording_config.model_dump(mode="json"))
-                sess.scheduled_start_at = payload.recording_config.scheduled_start_at
+                sess.scheduled_start_at = ensure_utc(payload.recording_config.scheduled_start_at)
             if payload.storage_config is not None:
                 errs = self.storage_manager.validate_storage_config(payload.storage_config)
                 if errs:
@@ -298,8 +298,9 @@ class SessionManager:
             }
             rec_cfg = json.loads(sess.recording_config_json)
             if req.scheduled_start_at:
-                rec_cfg["scheduled_start_at"] = req.scheduled_start_at.isoformat()
-                sess.scheduled_start_at = req.scheduled_start_at
+                sched_utc = ensure_utc(req.scheduled_start_at)
+                rec_cfg["scheduled_start_at"] = sched_utc.isoformat()
+                sess.scheduled_start_at = sched_utc
 
             selected = req.device_ids or json.loads(sess.selected_receivers_json)
             net_sel = json.loads(sess.network_selections_json)
