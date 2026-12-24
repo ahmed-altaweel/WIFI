@@ -187,21 +187,33 @@ class RecordingManager:
             self._thread.start()
             return {"recording_id": recording_id, "status": "Configuring"}
 
-    def stop_recording(self, session_id: Optional[str] = None, recording_id: Optional[str] = None) -> Dict[str, Any]:
+    def stop_recording(
+        self,
+        session_id: Optional[str] = None,
+        recording_id: Optional[str] = None,
+        timeout: float = 15.0,
+    ) -> Dict[str, Any]:
         with self._lock:
             if not self._thread or not self._thread.is_alive():
-                return {"status": "Idle", "idempotent": True}
+                return {"status": "Idle", "idempotent": True, "confirmed": True}
             if recording_id and self._active_recording_id and recording_id != self._active_recording_id:
-                return {"status": self._status, "ignored": True}
+                return {"status": self._status, "ignored": True, "confirmed": True}
             if session_id and self._active_session_id and session_id != self._active_session_id:
-                return {"status": self._status, "ignored": True}
+                return {"status": self._status, "ignored": True, "confirmed": True}
             rec_id = self._active_recording_id
             self._status = "Stopping"
             self._stop_event.set()
             thread = self._thread
 
-        thread.join(timeout=15.0)
-        return {"recording_id": rec_id, "status": "Stopped"}
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            return {
+                "recording_id": rec_id,
+                "status": "Stopping",
+                "confirmed": False,
+                "timed_out": True,
+            }
+        return {"recording_id": rec_id, "status": "Stopped", "confirmed": True}
 
     def _run_loop(
         self,

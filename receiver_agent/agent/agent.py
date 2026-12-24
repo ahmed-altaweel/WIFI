@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import queue
 import threading
+import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -40,6 +43,11 @@ class ReceiverAgent:
         self._stop_lock = threading.Lock()
         self._stopped = False
         self._hb_thread: Optional[threading.Thread] = None
+        self._cmd_lock = threading.Lock()
+        self._cmd_queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+        self._cmd_worker_thread: Optional[threading.Thread] = None
+        self._seen_commands: OrderedDict[str, float] = OrderedDict()
+        self._seen_commands_max = 512
         self._scanning = False
         self._upload_status: Optional[str] = None
         self.remote_disconnected = False
@@ -76,6 +84,7 @@ class ReceiverAgent:
         if recovered:
             logger.info("Recovered %d orphaned recording(s) at startup.", len(recovered))
         self.device_info.sync_clock()
+        self._ensure_command_worker()
         self.uploader.start()
         self.comm.start()
 
@@ -90,6 +99,7 @@ class ReceiverAgent:
             self._stopped = True
         logger.info("Stopping ReceiverAgent '%s'...", self.config.device_id)
         self._stop_event.set()
+        self._stop_command_worker()
         self.recording_manager.stop_recording()
         self.uploader.stop()
         self.comm.stop()
@@ -174,14 +184,69 @@ class ReceiverAgent:
                 self.comm.publish("heartbeat", hb_payload)
             self._stop_event.wait(timeout=self.config.heartbeat_interval_seconds)
 
+    def _ensure_command_worker(self) -> None:
+        with self._cmd_lock:
+            if self._cmd_worker_thread and self._cmd_worker_thread.is_alive():
+                return
+            self._cmd_queue = queue.Queue()
+            self._cmd_worker_thread = threading.Thread(
+                target=self._command_worker_loop, name="vtw-cmd-worker", daemon=True
+            )
+            self._cmd_worker_thread.start()
+
+    def _stop_command_worker(self) -> None:
+        with self._cmd_lock:
+            worker = self._cmd_worker_thread
+            cmd_queue = self._cmd_queue
+        if worker and worker.is_alive():
+            cmd_queue.put(None)
+            if worker is not threading.current_thread():
+                worker.join(timeout=3.0)
+
+    def _command_worker_loop(self) -> None:
+        while True:
+            cmd = self._cmd_queue.get()
+            try:
+                if cmd is None:
+                    return
+                self._execute_command(cmd)
+            except Exception as exc:
+                logger.exception("Unhandled error in command worker: %s", exc)
+            finally:
+                self._cmd_queue.task_done()
+
     def _handle_command(self, cmd: Dict[str, Any]) -> None:
         cmd_id = cmd.get("command_id")
         action = cmd.get("action")
-        payload = cmd.get("payload") or {}
         logger.info("Received command %s (%s)", action, cmd_id)
+
+        cmd_key = str(cmd_id).strip() if cmd_id is not None else ""
+        with self._cmd_lock:
+            if cmd_key:
+                if cmd_key in self._seen_commands:
+                    logger.info("Ignoring duplicate command %s (%s)", action, cmd_key)
+                    return
+                self._seen_commands[cmd_key] = time.monotonic()
+                while len(self._seen_commands) > self._seen_commands_max:
+                    self._seen_commands.popitem(last=False)
+            if self._stopped:
+                return
+            if not (self._cmd_worker_thread and self._cmd_worker_thread.is_alive()):
+                self._cmd_queue = queue.Queue()
+                self._cmd_worker_thread = threading.Thread(
+                    target=self._command_worker_loop, name="vtw-cmd-worker", daemon=True
+                )
+                self._cmd_worker_thread.start()
+            target_queue = self._cmd_queue
 
         if cmd_id:
             self.comm.publish("ack", {"command_id": cmd_id, "status": "acknowledged"})
+        target_queue.put(cmd)
+
+    def _execute_command(self, cmd: Dict[str, Any]) -> None:
+        cmd_id = cmd.get("command_id")
+        action = cmd.get("action")
+        payload = cmd.get("payload") or {}
 
         try:
             if action == "refresh_info":
@@ -191,12 +256,7 @@ class ReceiverAgent:
                     self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
 
             elif action == "scan_networks":
-                threading.Thread(
-                    target=self._execute_scan_command,
-                    args=(cmd_id,),
-                    name="vtw-scan",
-                    daemon=True,
-                ).start()
+                self._execute_scan_command(cmd_id)
 
             elif action == "start_recording":
                 res = self.recording_manager.start_recording(payload)
@@ -211,10 +271,14 @@ class ReceiverAgent:
                     )
 
             elif action == "stop_recording":
-                self.recording_manager.stop_recording(
+                res = self.recording_manager.stop_recording(
                     session_id=payload.get("session_id"),
                     recording_id=payload.get("recording_id"),
                 )
+                if res.get("timed_out") or res.get("confirmed") is False:
+                    raise TimeoutError(
+                        f"Recording '{res.get('recording_id') or payload.get('recording_id')}' did not stop within timeout"
+                    )
                 if cmd_id:
                     self.comm.publish("ack", {"command_id": cmd_id, "status": "executed"})
 
