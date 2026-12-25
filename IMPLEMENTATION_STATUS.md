@@ -257,3 +257,47 @@ Protected-file & dependency audit (`git diff --name-only 1fef58a..HEAD`):
 
 ### Notes for Next Stage
 - Stage 4A implemented `P1-6` path-traversal & experiment/session existence validation on `ProcessingManager.save_ground_truth` and `GET /api/processing/truth-files` (while keeping protected `start_run`, `retry_run`, and `get_heatmap_frame` untouched). Remaining `P1-6` checks on `resolve_media_path` / `start_run` remain in the Phase 1 backlog alongside `P1-7`, `P1-8`, `P1-10`, `P2-3`, `P2-6`, `P2-7`, `P3-2`, `P3-3`, Phase 5, `P6-1`, and Phase 7.
+
+---
+
+## Stage 2: Interactive UX Elevation (Completed)
+
+Built Stage 2 directly on top of Stage 3 RTL design tokens, Batch 3 (`P4-2`, `P4-3`) safeguards, and Stage 4A (`40bdc01`).
+
+### Hard Guardrails Audit
+- **Protected backend & agent files untouched:** Verified via `git diff --name-only 40bdc01..HEAD` — zero edits to `processing/pipeline_a/`, `processing/pipeline_b/` (`math_core.py`, `GeometryContext`, `engine.py`), `processing/shared/` (`data_loader.py`, `discovery.py`, `schemas.py`, `persistence.py`), `services/processing_manager.py`, or `receiver_agent/`.
+- **Protected frontend symbols untouched:** Verified `canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices` (`ProcessingPage.jsx`) and `autoFillFromExperiment` (`ConfigConfigurator.jsx`) remain 100% preserved.
+- **Zero dependency lockfile drift:** `package.json` and `requirements.lock` unchanged.
+
+### Completed Deliverables & Atomic Commits
+
+| Deliverable | Commit | Summary |
+|---|---|---|
+| **Read-only Downsampled Signal Preview API** | `c5125f2` | Added standalone read-only `get_experiment_signal_preview(...)` (`central_controller/backend/app/services/signal_preview.py`) executing off the event loop (`await asyncio.to_thread`) in `central_controller/backend/app/api/processing.py` (`GET /api/processing/experiments/{experiment_id}/signal-preview`), using `usecols` + vectorized pandas `.dt.as_unit("ns")` aggregation, safe `experiment_id`/`tz`/`file_paths` validation, zero `NaN` in JSON, and pytest coverage (`tests/test_stage2_signal_preview.py`). |
+| **D4 Visual Signal Timeline & D5 Progressive Config** | `1094566` | Created `SignalTimelineSelector.jsx` overlaying draggable/resizable `REF`, `EMPTY`, `PERSON` (Pipeline B) and `REF`, `ANALYZE` (Pipeline A) bands on the downsampled RSSI curve (with wall-clock UTC math, `AbortController` + monotonic request IDs, and exact `P4-3` draft commits), plus `configMetadata.js` & `ConfigConfigurator.jsx` progressive disclosure (`إعدادات متقدمة`), modified-from-default highlighting, count badges, and per-field reset buttons (`tests/stage2_timeline_and_config_ux.test.mjs`). |
+| **D3 Drag-and-Drop Room Geometry Editor** | `459bf42` | Created pure frontend-only `geometryPreview.js` + `RoomGeometryEditor.jsx` with CSS-scaled/DPR-safe (`ctx.setTransform` guarded) pointer drag/drop clamped to `[0, room_length]` × `[0, room_width]`, keyboard nudging, two-way synced numeric inputs, frontend-only link coverage / uncovered-zone visualization, and `MutationObserver` / `document.fonts?.ready` theme-reactive redraws (`tests/stage2_room_geometry_editor.test.mjs`). |
+| **D6 Grouped 21 Processing Stages** | `8f9ab96` | Added `PIPELINE_B_STAGE_GROUPS` (`البيانات`, `التحليل`, `التوطين`, `التتبع`, `التقرير`) and `PipelineBStageSelector` in `PipelineBResults.jsx` + wired in `ProcessingPage.jsx` keeping all 21 internal stage IDs, API payloads, and backend execution order 100% unchanged (`tests/stage2_grouped_stages.test.mjs`). |
+| **D2 4-Step Session Creation Wizard & Inline Scan** | `875d6cb` | Converted new session creation (`editingId === null`) into a 4-step wizard (`البيانات والأجهزة` → `الشبكات والمسح` → `التوقيت والتخزين` → `المراجعة والإنشاء`) via `SessionsPage.jsx` and `SessionFormSections.jsx`, keeping Step 1 auto-selected network previews & `P4-2` dirty-draft/out-of-order response guards, adding inline per-device `مسح الشبكات` (`POST /api/devices/{id}/scan`, 15s timeout, dirty draft preservation on WebSocket `scan_results`), and keeping direct fast edit mode when `editingId !== null` (`tests/stage2_session_wizard.test.mjs`). |
+| **D1 6-Stage Guided Journey Bar** | `24631d7` | Added `journeyState.js` + persistent `GuidedJourneyBar.jsx` (`الأجهزة ← الشبكات ← هندسة الغرفة ← التسجيل ← المعالجة ← النتائج`) in `App.jsx` wired with live `ProcessingPage` navigation intent & room-geometry readiness (`tests/stage2_journey_bar.test.mjs`). |
+
+### Verification Commands & Results
+
+1. **Targeted backend `signal-preview` pytest suite:**
+   - Command: `.\.venv\Scripts\python.exe -m pytest central_controller/backend/tests/test_stage2_signal_preview.py -v`
+   - Result: **3 passed, 1 warning in 4.96s** (pre-existing Starlette `TestClient` deprecation warning).
+2. **Frontend unit & component tests (Node 22 + React 18):**
+   - Command: `node --test central_controller/frontend/tests/*.test.mjs`
+   - Result: **40 passed, 0 failed in 2.15s** (all prior suites + 5 new Stage 2 test files).
+   - Sequential run (`node --test --test-concurrency=1 central_controller/frontend/tests/*.test.mjs`): **40 passed, 0 failed**.
+3. **Production frontend build:**
+   - Command: `npm.cmd --prefix central_controller/frontend run build`
+   - Result: **Exited 0 in 2.71s** (`1630 modules transformed`, `dist/assets/index-CAjCdUV_.css 29.66 kB`, `dist/assets/index-C_supDOT.js 545.93 kB`, bundled local `@fontsource` `.woff`/`.woff2` fonts).
+4. **Stage 2 protected-file audit:**
+   - Command: `git diff --name-only 40bdc01..HEAD`
+   - Result: **21 modified/added files** (plus this `IMPLEMENTATION_STATUS.md` update), **0 protected files** or protected symbols modified.
+5. **Golden baseline regression suite (after all Stage 2 code commits):**
+   - Command: `.\.venv\Scripts\python.exe -m pytest central_controller/backend/tests/golden -v`
+   - Result: **10 passed in 103.33s (0:01:43)**.
+
+### Golden Regression Check Status
+- **Exact match confirmed:** All 10 tests in `central_controller/backend/tests/golden/test_golden_baselines.py` passed cleanly after all Stage 2 commits (`24631d7`).
