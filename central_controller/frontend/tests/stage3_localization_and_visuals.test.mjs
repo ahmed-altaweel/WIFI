@@ -111,11 +111,12 @@ test("Stage 3: DataTable translates column headers display-only while preserving
 
     const ths = findAllNodes(container, (n) => n.tagName === "TH");
     assert.equal(ths.length, 4);
-    assert.equal(ths[0].textContent, "اسم الملف");
+    assert.equal(ths[0].textContent, "File");
     assert.ok(getProps(ths[0]).title.includes("filename"));
-    assert.equal(ths[1].textContent, "الجهاز الرافع");
+    assert.equal(ths[1].textContent, "Device");
     assert.ok(getProps(ths[1]).title.includes("uploading_device"));
-    assert.equal(ths[2].textContent, "عدد الصفوف");
+    assert.equal(ths[2].textContent, "Rows");
+    assert.equal(ths[3].textContent, "SHA-256");
 
     // Underlying row keys remain untouched so cells & search work on raw keys
     assert.ok(container.textContent.includes("rx01.csv"));

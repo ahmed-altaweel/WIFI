@@ -32,10 +32,22 @@ test("P6-1: modern agent health metrics render queue counts, clock source, disk 
   assert.equal(health.queue.retry_wait, 2);
   assert.equal(health.queue.failed, 1);
   assert.equal(health.queue.completed, 1);
-  assert.equal(health.diskLabel, "2048.5 MB");
+  assert.equal(health.diskLabel, "2.0 GB");
   assert.match(health.clockLabel, /وحدة التحكم/);
   assert.notEqual(health.uploadErrorLabel, "غير متاح");
   assert.match(health.uploadErrorLabel, /فشل رفع|RSSI\.csv/);
+
+  const largeDisk = extractDeviceHealth({
+    device_id: "rx-large",
+    metrics: { disk_free_mb: 71868.6 },
+  });
+  assert.equal(largeDisk.diskLabel, "70.2 GB");
+
+  const smallDisk = extractDeviceHealth({
+    device_id: "rx-small",
+    metrics: { disk_free_mb: 512 },
+  });
+  assert.equal(smallDisk.diskLabel, "512 MB");
 });
 
 test("P6-1: older agent without optional heartbeat health fields displays غير متاح cleanly", () => {

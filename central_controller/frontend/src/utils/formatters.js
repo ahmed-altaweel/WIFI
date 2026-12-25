@@ -1,30 +1,19 @@
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
 export function formatDateTime(value) {
   if (!value) return "";
-  try {
-    return new Date(value).toLocaleString("ar-u-nu-latn", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return new Date(value).toLocaleString();
-  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
 export function formatTime(value) {
   if (!value) return "";
-  try {
-    return new Date(value).toLocaleTimeString("ar-u-nu-latn", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return new Date(value).toLocaleTimeString();
-  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
 export function formatRelativeTime(value) {
@@ -33,13 +22,26 @@ export function formatRelativeTime(value) {
   if (Number.isNaN(ts)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 5) return "الآن";
-  if (diffSec < 60) return `منذ ${diffSec} ث`;
+  if (diffSec < 60) return `منذ \u2066${diffSec}\u2069 ث`;
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `منذ ${diffMin} د`;
+  if (diffMin < 60) return `منذ \u2066${diffMin}\u2069 د`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `منذ ${diffHr} س`;
+  if (diffHr < 24) return `منذ \u2066${diffHr}\u2069 س`;
   const diffDays = Math.floor(diffHr / 24);
-  return `منذ ${diffDays} ي`;
+  return `منذ \u2066${diffDays}\u2069 ي`;
+}
+
+export function formatDiskMb(mb) {
+  if (mb === null || mb === undefined || mb === "") return "—";
+  const num = Number(mb);
+  if (!Number.isFinite(num) || num < 0) return "—";
+  if (num >= 1024 * 1024) {
+    return `${(num / (1024 * 1024)).toFixed(1)} TB`;
+  }
+  if (num >= 1024) {
+    return `${(num / 1024).toFixed(1)} GB`;
+  }
+  return `${Number.isInteger(num) ? num : num.toFixed(1)} MB`;
 }
 
 export function formatBytes(bytes) {

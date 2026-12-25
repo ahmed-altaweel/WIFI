@@ -1,4 +1,5 @@
 import { isolateLtr, translateBackendMessage } from "./arTranslator.js";
+import { formatDiskMb } from "./formatters.js";
 
 export const UNAVAILABLE_LABEL = "غير متاح";
 
@@ -53,11 +54,11 @@ export function extractDeviceHealth(device) {
 
   let queueLabel = UNAVAILABLE_LABEL;
   if (queue) {
-    const failedPart = queue.failed > 0 ? ` • فشل ${queue.failed}` : "";
+    const failedPart = queue.failed > 0 ? `، فشل ${queue.failed}` : "";
     if (queue.active && queue.current_file) {
-      queueLabel = `جاري رفع ${isolateLtr(queue.current_file)} (انتظار ${queuedTotal} • مكتمل ${queue.completed}${failedPart})`;
+      queueLabel = `جاري رفع ${isolateLtr(queue.current_file)} (انتظار ${queuedTotal}، مكتمل ${queue.completed}${failedPart})`;
     } else {
-      queueLabel = `انتظار ${queuedTotal} • مكتمل ${queue.completed}${failedPart}`;
+      queueLabel = `انتظار ${queuedTotal}، مكتمل ${queue.completed}${failedPart}`;
     }
   }
 
@@ -68,7 +69,7 @@ export function extractDeviceHealth(device) {
 
   const hasDiskFree = typeof metrics?.disk_free_mb === "number" && Number.isFinite(metrics.disk_free_mb);
   const diskFreeMb = hasDiskFree ? metrics.disk_free_mb : null;
-  const diskLabel = hasDiskFree ? `${diskFreeMb} MB` : UNAVAILABLE_LABEL;
+  const diskLabel = hasDiskFree ? formatDiskMb(diskFreeMb) : UNAVAILABLE_LABEL;
 
   const hasUploadErrorField = Boolean(metrics && ("last_upload_error" in metrics || hasUploadQueue));
   const rawUploadError = metrics?.last_upload_error ? String(metrics.last_upload_error) : "";

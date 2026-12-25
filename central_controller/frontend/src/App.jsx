@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { apiRequest, clearAuth, getStoredToken, getStoredUser } from "./api/client";
 import { GuidedJourneyBar } from "./components/GuidedJourneyBar";
+import { InfoTooltip } from "./components/InfoTooltip";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { useWebSocket } from "./hooks/useWebSocket";
 import { AuditPage } from "./pages/AuditPage";
@@ -28,14 +29,14 @@ import { SessionsPage } from "./pages/SessionsPage";
 import { StoragePage } from "./pages/StoragePage";
 
 const NAV_ITEMS = [
-  { id: "dashboard", label: "لوحة القيادة", subtitle: "نظرة عامة على حالة النظام والأجهزة والعمليات النشطة", icon: LayoutDashboard },
-  { id: "devices", label: "إدارة الأجهزة", subtitle: "تهيئة ومراقبة أجهزة الاستقبال المتصلة", icon: Cpu },
-  { id: "networks", label: "اكتشاف شبكات Wi-Fi", subtitle: "مسح الشبكات وربط معرفات المرسلات لكل جهاز", icon: Wifi },
-  { id: "sessions", label: "جلسات التسجيل", subtitle: "إنشاء الجلسات وتشغيل التسجيل المتزامن ومراقبته", icon: Radio },
-  { id: "processing", label: "المعالجة والتوطين", subtitle: "تشغيل خوارزميات الدفاتر العلمية ومراقبة مراحل التحليل والتتبع", icon: Activity },
-  { id: "schemas", label: "مصمم بنية البيانات", subtitle: "تخصيص حقول القياس وصيغ التصدير وإصداراتها", icon: Database },
-  { id: "storage", label: "التخزين والملفات", subtitle: "إدارة مجلد التخزين المركزي والملفات المرفوعة", icon: HardDrive },
-  { id: "audit", label: "سجل الأوامر والمراجعة", subtitle: "تتبع تنفيذ الأوامر وسجل التدقيق الأمني", icon: Shield },
+  { id: "dashboard", group: "ops", label: "لوحة القيادة", subtitle: "نظرة عامة على حالة النظام والأجهزة والعمليات النشطة", icon: LayoutDashboard },
+  { id: "devices", group: "ops", label: "إدارة الأجهزة", subtitle: "تهيئة ومراقبة أجهزة الاستقبال المتصلة", icon: Cpu },
+  { id: "networks", group: "ops", label: "اكتشاف شبكات Wi-Fi", subtitle: "مسح الشبكات وربط معرفات المرسلات لكل جهاز", icon: Wifi },
+  { id: "sessions", group: "ops", label: "جلسات التسجيل", subtitle: "إنشاء الجلسات وتشغيل التسجيل المتزامن ومراقبته", icon: Radio },
+  { id: "processing", group: "data", label: "المعالجة والتوطين", subtitle: "تشغيل خوارزميات الدفاتر العلمية ومراقبة مراحل التحليل والتتبع", icon: Activity },
+  { id: "schemas", group: "data", label: "مصمم بنية البيانات", subtitle: "تخصيص حقول القياس وصيغ التصدير وإصداراتها", icon: Database },
+  { id: "storage", group: "data", label: "التخزين والملفات", subtitle: "إدارة مجلد التخزين المركزي والملفات المرفوعة", icon: HardDrive },
+  { id: "audit", group: "system", label: "سجل الأوامر والمراجعة", subtitle: "تتبع تنفيذ الأوامر وسجل التدقيق الأمني", icon: Shield },
 ];
 
 function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
@@ -238,7 +239,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
       <aside className="sidebar">
         <div className="sidebar-brand">
           <div className="brand-icon">
-            <Radio size={19} />
+            <Radio size={16} />
           </div>
           <div>
             <div className="brand-title">الرؤية عبر الواي فاي</div>
@@ -247,8 +248,9 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
         </div>
 
         <nav className="sidebar-nav" aria-label="التنقل الرئيسي">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.map((item, idx) => {
             const Icon = item.icon;
+            const prevGroup = idx > 0 ? NAV_ITEMS[idx - 1].group : item.group;
             const count =
               item.id === "devices"
                 ? navCounts.devices
@@ -256,31 +258,35 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 ? navCounts.sessions
                 : null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                className={`nav-item ${page === item.id ? "active" : ""}`}
-                onClick={() => {
-                  setProcessingIntent(null);
-                  setPage(item.id);
-                }}
-                aria-current={page === item.id ? "page" : undefined}
-              >
-                <span className="nav-item-label">
-                  <Icon size={16} />
-                  <span>{item.label}</span>
-                </span>
-                {count && (
-                  <span
-                    dir="ltr"
-                    className={`nav-item-count ${
-                      item.id === "sessions" && navCounts.recordingActive ? "live" : ""
-                    }`}
-                  >
-                    {count}
-                  </span>
+              <React.Fragment key={item.id}>
+                {idx > 0 && item.group !== prevGroup && (
+                  <div className="sidebar-group-sep" aria-hidden="true" />
                 )}
-              </button>
+                <button
+                  type="button"
+                  className={`nav-item ${page === item.id ? "active" : ""}`}
+                  onClick={() => {
+                    setProcessingIntent(null);
+                    setPage(item.id);
+                  }}
+                  aria-current={page === item.id ? "page" : undefined}
+                >
+                  <span className="nav-item-label">
+                    <Icon size={15} />
+                    <span>{item.label}</span>
+                  </span>
+                  {count && (
+                    <span
+                      dir="ltr"
+                      className={`nav-item-count ${
+                        item.id === "sessions" && navCounts.recordingActive ? "live" : ""
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -288,19 +294,19 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
         <div className="sidebar-footer">
           <div className="sidebar-status-row">
             <span>البث المباشر (WS)</span>
-            <span className={`badge ${wsConnected ? "badge-success" : "badge-danger"}`}>
+            <span className={`sidebar-status-badge ${wsConnected ? "is-success" : "is-danger"}`}>
               <span className={`status-dot ${wsConnected ? "" : "pulse"}`} aria-hidden="true" />
               {wsConnected ? "متصل" : "إعادة اتصال"}
             </span>
           </div>
           <div className="sidebar-status-row">
             <span>وسيط MQTT</span>
-            <span className={`badge ${summary?.mqtt_connected ? "badge-success" : "badge-warning"}`}>
+            <span className={`sidebar-status-badge ${summary?.mqtt_connected ? "is-success" : "is-warning"}`}>
               <span className="status-dot" aria-hidden="true" />
               {summary?.mqtt_connected ? "متصل" : "غير متصل"}
             </span>
           </div>
-          <div style={{ color: "var(--text-sidebar-muted)", marginTop: 2, fontSize: 11.5 }}>
+          <div style={{ color: "var(--text-sidebar-muted)", marginTop: 2, fontSize: 11 }}>
             المستخدم: <strong className="mono" dir="ltr" style={{ color: "var(--text-sidebar-active)" }}>{username}</strong>
           </div>
         </div>
@@ -309,10 +315,13 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
       <div className="main-area">
         <header className="topbar">
           <div className="topbar-left">
-            <div>
-              <h1 className="topbar-title">{currentNav?.label}</h1>
-              {currentNav?.subtitle && <div className="topbar-subtitle">{currentNav.subtitle}</div>}
-            </div>
+            <h1 className="topbar-title">
+              <span>{currentNav?.label}</span>
+              <InfoTooltip
+                text={currentNav?.subtitle}
+                label={`حول ${currentNav?.label || "الصفحة"}`}
+              />
+            </h1>
           </div>
           <div className="topbar-actions">
             <button

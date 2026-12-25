@@ -428,3 +428,34 @@ Executed strictly under `central_controller/frontend/` (Stage 4B, `f01b087`) and
 
 
 
+---
+
+## Web UI/UX Redesign — Part 1: Engineering Design System, Global Shell, Slim Scrollbars, Tooltips, Dashboard & Devices (Completed)
+
+Executed strictly under `central_controller/frontend/` (plus `IMPLEMENTATION_STATUS.md`), with **ZERO edits** to Python backend or `receiver_agent/` files.
+
+### Scope & Protected-Symbol Audit
+- **Modified/added code & test files:** 14 files strictly under `central_controller/frontend/` (`src/` and `tests/`).
+- **Protected frontend symbols verified untouched:** `canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices` (`ProcessingPage.jsx`, where only lines 1404–1414 run timestamp/duration BiDi isolation changed) and `autoFillFromExperiment` (`ConfigConfigurator.jsx`) remain 100% unaltered.
+- **Preserved offline assets & print rules:** `@fontsource/ibm-plex-sans-arabic`, `@fontsource/jetbrains-mono`, visualization `--viz-*`/`--sonar-*` tokens, and all `@media print` / `.vtw-print-*` Arabic PDF rules in `theme.css` remain intact.
+
+### Key Deliverables
+1. **Design System, Slim Scrollbars & Global Shell (`theme.css`, `App.jsx`):**
+   - Replaced card-heavy styling with restrained hairline surfaces, tighter radii (`5px`/`7px`/`10px`), zero glassmorphism (`backdrop-filter: blur` removed), flat architectural brand mark, and slim theme-aware scrollbars (`scrollbar-width: thin`, `7px` neutral `--scrollbar-thumb` in Light/Dark themes).
+   - Tightened sidebar (`228px`), grouped navigation with hairline separators and left-accent active state, fixed low-contrast sidebar footer status pills via dedicated high-contrast dark-surface status tokens (`--sidebar-status-*`), flattened topbar (`48px`), moved page subtitles into `<InfoTooltip />`, and removed duplicate `تحديث` button from `DevicesPage`.
+2. **Reusable Portal `<InfoTooltip />` (`src/components/InfoTooltip.jsx`):**
+   - Hover, `:focus-visible`, and click-pinned accessible tooltip rendered into `document.body` via `createPortal` with `position: fixed`, RTL/viewport-clamped positioning, `Escape` dismissal, and scroll/resize tracking so popovers never clip inside `.table-wrap` or sticky bars.
+3. **Single-Row Compact Journey Bar (`src/components/GuidedJourneyBar.jsx`):**
+   - Consolidated into a single-line compact stepper (`44px` height on `1280x800`) moving missing-step prose into `<InfoTooltip />` and eliminating orphan wrapped `←` arrows.
+4. **BiDi, Timestamp, Disk Size & Connection Semantics (`formatters.js`, `deviceHealth.js`, `arTranslator.js`, `ProcessingPage.jsx`):**
+   - Switched `formatDateTime` (`YYYY-MM-DD HH:MM:SS`) and `formatTime` (`HH:MM:SS`) to deterministic 24-hour ASCII formats, isolated numeric tokens in `formatRelativeTime`, added `formatDiskMb` (`71868.6 MB` → `70.2 GB`), and removed stray `•` bullets.
+   - Fixed the `Connection` semantic bug in `DashboardPage.jsx` and `DevicesPage.jsx` to derive connection status strictly from `d.online` (`Connected` / `Disconnected` → `متصل` / `غير متصل`) instead of surfacing `d.status === "Upload Complete"` under Connection.
+5. **Part 1 English Table Headers, Dashboard & Devices (`DashboardPage.jsx`, `DevicesPage.jsx`, `DataTable.jsx`):**
+   - Standardized table column headers in `DashboardPage.jsx`, `DevicesPage.jsx`, and `DataTable.jsx` (`formatEngineeringColumnHeader` while preserving all existing `arTranslator.js` exports).
+   - Replaced 4+2 KPI cards on Dashboard with a unified 6-column `.kpi-strip` and a hairline `.event-stream`.
+   - Compacted `DevicesPage` to fit 10 columns cleanly on `1280x800` desktop (`51px` row height, `scrollWidth === clientWidth === 1010px`) by replacing 6 stacked action buttons with inline `التفاصيل` + a `document.body` portal contextual `⋮` action menu (`role="menu"`).
+
+### Verification Results
+1. **Frontend unit & component tests:** `node --test central_controller/frontend/tests/*.test.mjs` → **59 passed, 0 failed** (including intentional updates to `p6_1_device_health.test.mjs` for 1-decimal GB formatting and `stage3_localization_and_visuals.test.mjs` for `DataTable` English headers, plus new `redesign_part1.test.mjs` tests).
+2. **Production build:** `npm.cmd --prefix central_controller/frontend run build` → **Exited 0 in 2.57s** (`1637 modules transformed`, local `.woff`/`.woff2` fonts bundled).
+3. **Headless Edge Chromium layout audit (built `dist/`, mocked `/api/*`, Light & Dark themes):** Confirmed single-row `GuidedJourneyBar` (`barHeight: 44px`, all 6 steps on `top: 72px`), `0` horizontal overflow on `1280x800`, `768x1024`, and `375x812` across Dashboard and Devices (`tableOverflow: false` on both), `DevicesPage` `rowH: 51px`, unclipped portal `<InfoTooltip />` & `⋮` menu (`document.body`), and high-contrast sidebar status badges.

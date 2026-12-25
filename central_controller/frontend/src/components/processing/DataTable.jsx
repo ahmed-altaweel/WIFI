@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { translateColumnHeader } from "../../utils/arTranslator";
+import { formatEngineeringColumnHeader, translateColumnHeader } from "../../utils/arTranslator";
 
 function formatCell(val) {
   if (val === null || val === undefined) return "—";
@@ -73,12 +73,15 @@ export function DataTable({ data, title, pageSize = 15, searchable = true, maxHe
           <thead>
             <tr>
               {columns.map((c) => {
-                const label = translateColumnHeader(c);
+                const label = formatEngineeringColumnHeader(c);
+                const arLabel = translateColumnHeader(c);
+                const tip = arLabel && arLabel !== c ? `${c} — ${arLabel}` : c;
                 return (
                   <th
                     key={c}
-                    title={label !== c ? `${label} (${c})` : c}
-                    style={{ fontSize: 12 }}
+                    dir="ltr"
+                    title={tip}
+                    style={{ fontSize: 11.5 }}
                   >
                     {label}
                   </th>

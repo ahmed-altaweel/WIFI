@@ -12,9 +12,10 @@ import {
 } from "lucide-react";
 import { AlertBanner } from "../components/AlertBanner";
 import { EmptyState } from "../components/EmptyState";
+import { InfoTooltip } from "../components/InfoTooltip";
 import { StatusBadge } from "../components/StatusBadge";
 import { translateBackendMessage } from "../utils/arTranslator";
-import { formatRelativeTime, formatTime } from "../utils/formatters";
+import { formatDateTime, formatRelativeTime, formatTime } from "../utils/formatters";
 
 const ACTIVITY_META = {
   device_connected: { label: "اتصال جهاز", badge: "badge-success" },
@@ -36,27 +37,30 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
   const recordingDevices =
     summary?.recording_devices ?? devices.filter((d) => d.online && d.recording_status === "Recording").length;
 
-  const cards = [
+  const metrics = [
     {
       label: "الأجهزة المتصلة",
       value: `${onlineDevices}/${totalDevices}`,
-      meta: offlineDevices > 0 ? `${offlineDevices} غير متصل` : totalDevices > 0 ? "جميع الأجهزة متصلة" : "لا توجد أجهزة",
+      meta: offlineDevices > 0 ? `${offlineDevices} غير متصل` : totalDevices > 0 ? "الكل متصل" : "لا توجد أجهزة",
+      tooltip: "نسبة أجهزة الاستقبال المتصلة حالياً عبر MQTT مقارنةً بإجمالي الأجهزة المسجلة.",
       icon: onlineDevices > 0 ? Wifi : WifiOff,
       color: onlineDevices > 0 ? "var(--success)" : "var(--text-muted)",
       target: "devices",
     },
     {
-      label: "أجهزة تسجل حالياً",
+      label: "أجهزة تسجل",
       value: recordingDevices,
-      meta: "تسجيل RSSI نشط",
+      meta: recordingDevices > 0 ? "RSSI نشط" : "خامل",
+      tooltip: "عدد أجهزة الاستقبال التي تسجل قراءات RSSI في جلسة نشطة حالياً.",
       icon: Radio,
       color: recordingDevices > 0 ? "var(--danger)" : "var(--text-muted)",
       target: "sessions",
     },
     {
-      label: "جلسات التسجيل النشطة",
+      label: "جلسات نشطة",
       value: summary?.active_sessions ?? 0,
-      meta: "جلسات قيد التشغيل أو الجدولة",
+      meta: (summary?.active_sessions ?? 0) > 0 ? "قيد التشغيل" : "لا توجد جلسات",
+      tooltip: "جلسات التسجيل التي هي قيد التهيئة أو الجدولة أو التسجيل الفعلي.",
       icon: Clock,
       color: (summary?.active_sessions ?? 0) > 0 ? "var(--warning)" : "var(--text-muted)",
       target: "sessions",
@@ -64,23 +68,26 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
     {
       label: "الشبكات المكتشفة",
       value: summary?.total_discovered_networks ?? 0,
-      meta: "نقاط الوصول المرئية عبر الأجهزة",
+      meta: "نقطة وصول",
+      tooltip: "إجمالي نقاط الوصول اللاسلكية المرصودة عبر آخر عمليات مسح Wi-Fi للأجهزة.",
       icon: Activity,
       color: "var(--info)",
       target: "networks",
     },
     {
-      label: "ملفات مرفوعة / قيد الرفع",
+      label: "الملفات المرفوعة",
       value: summary?.completed_uploads ?? 0,
-      meta: (summary?.pending_uploads ?? 0) > 0 ? `${summary.pending_uploads} قيد الرفع حالياً` : "متحقق منها بـ SHA-256",
+      meta: (summary?.pending_uploads ?? 0) > 0 ? `${summary.pending_uploads} قيد الرفع` : "SHA-256",
+      tooltip: "ملفات التسجيل المكتمل رفعها والمتحقق من سلامتها ببصمة SHA-256.",
       icon: (summary?.pending_uploads ?? 0) > 0 ? UploadCloud : CheckCircle2,
       color: (summary?.pending_uploads ?? 0) > 0 ? "var(--warning)" : "var(--success)",
       target: "storage",
     },
     {
-      label: "العمليات الفاشلة",
+      label: "عمليات فاشلة",
       value: summary?.failed_operations ?? 0,
-      meta: "أوامر منتهية المهلة أو أخطاء",
+      meta: (summary?.failed_operations ?? 0) > 0 ? "تتطلب مراجعة" : "لا توجد أخطاء",
+      tooltip: "الأوامر منتهية المهلة أو حالات الفشل المسجلة في سجل المراجعة والأجهزة.",
       icon: AlertTriangle,
       color: (summary?.failed_operations ?? 0) > 0 ? "var(--danger)" : "var(--text-muted)",
       target: "audit",
@@ -111,43 +118,75 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
         </AlertBanner>
       )}
 
-      <div className="kpi-grid">
-        {cards.map((c) => {
+      <section className="kpi-strip" aria-label="ملخص المؤشرات التشغيلية">
+        {metrics.map((c) => {
           const Icon = c.icon;
           return (
-            <button
-              type="button"
-              className="kpi-card"
-              key={c.label}
-              onClick={() => onNavigate(c.target)}
-              title={`الانتقال إلى ${c.label}`}
-            >
-              <div className="kpi-label">
-                <span>{c.label}</span>
-                <Icon size={16} style={{ color: c.color || "var(--text-muted)" }} />
+            <div className="kpi-cell" key={c.label}>
+              <div className="kpi-cell-head">
+                <span className="kpi-cell-label">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(c.target)}
+                    title={`الانتقال إلى ${c.label}`}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      padding: 0,
+                      color: "inherit",
+                      font: "inherit",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      textAlign: "start",
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                  <InfoTooltip text={c.tooltip} label={`معلومات ${c.label}`} />
+                </span>
+                <Icon size={14} style={{ color: c.color || "var(--text-muted)", flexShrink: 0 }} aria-hidden="true" />
               </div>
-              <div className="kpi-value" style={c.color ? { color: c.color } : undefined}>
-                {loading && summary == null ? "—" : c.value}
-              </div>
-              <div className="kpi-meta">{c.meta}</div>
-            </button>
+              <button
+                type="button"
+                onClick={() => onNavigate(c.target)}
+                title={`الانتقال إلى ${c.label}`}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  padding: 0,
+                  textAlign: "start",
+                  cursor: "pointer",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                }}
+              >
+                <div className="kpi-cell-value" style={c.color ? { color: c.color } : undefined}>
+                  {loading && summary == null ? "—" : c.value}
+                </div>
+                <div className="kpi-cell-meta">{c.meta}</div>
+              </button>
+            </div>
           );
         })}
-      </div>
+      </section>
 
-      <div className="grid-2">
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">
-                <Cpu size={16} /> حالة أجهزة الاستقبال المباشرة
-              </h3>
-              <div className="card-subtitle">مراقبة الاتصال، التسجيل، وآخر قراءة RSSI مستلمة</div>
-            </div>
+      <div className="dashboard-split">
+        <section className="console-panel console-panel-flush">
+          <div className="console-panel-header">
+            <h3 className="console-panel-title">
+              <Cpu size={15} aria-hidden="true" />
+              <span>حالة أجهزة الاستقبال المباشرة</span>
+              <InfoTooltip
+                text="مراقبة فورية لحالة اتصال كل جهاز استقبال، نشاط التسجيل، عدد العينات، وآخر قراءة RSSI."
+                label="حول مراقبة الأجهزة المباشرة"
+              />
+            </h3>
             <button type="button" className="btn btn-sm" onClick={() => onNavigate("devices")}>
               إدارة الأجهزة
             </button>
           </div>
+
           {devices.length === 0 ? (
             <EmptyState
               icon={Cpu}
@@ -161,72 +200,96 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
             />
           ) : (
             <div className="table-wrap">
-              <table>
+              <table className="table-compact">
                 <thead>
                   <tr>
-                    <th>جهاز الاستقبال</th>
-                    <th>الاتصال</th>
-                    <th>التسجيل</th>
-                    <th>العينات</th>
-                    <th>آخر RSSI</th>
-                    <th>آخر نبضة</th>
+                    <th scope="col"><span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>Device</span></th>
+                    <th scope="col"><span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>Connection</span></th>
+                    <th scope="col"><span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>Recording</span></th>
+                    <th scope="col"><span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>Samples</span></th>
+                    <th scope="col"><span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>RSSI</span></th>
+                    <th scope="col"><span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>Last Seen</span></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {devices.map((d) => (
-                    <tr key={d.device_id} style={!d.online ? { opacity: 0.72 } : undefined}>
-                      <td>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <strong className="mono" dir="ltr">{d.device_id}</strong>
-                          {!d.enabled && <span className="badge badge-warning">معطّل</span>}
-                        </div>
-                        <div className="mono" dir="ltr" style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                          {d.ip_address || d.hostname || "بانتظار الاتصال"}
-                        </div>
-                      </td>
-                      <td>
-                        <StatusBadge status={d.online ? d.status : "Disconnected"} />
-                      </td>
-                      <td>
-                        <StatusBadge status={d.recording_status} />
-                      </td>
-                      <td className="mono" dir="ltr">{d.metrics?.measurement_count ?? 0}</td>
-                      <td className="mono" dir="ltr">
-                        {d.metrics?.last_rssi_dbm != null ? `${d.metrics.last_rssi_dbm} dBm` : "—"}
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                            {d.last_heartbeat ? formatRelativeTime(d.last_heartbeat) : "—"}
-                          </span>
-                          {onOpenNetworks && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-ghost"
-                              title="عرض شبكات Wi-Fi للجهاز"
-                              onClick={() => onOpenNetworks(d.device_id)}
-                            >
-                              <Wifi size={13} />
-                            </button>
+                  {devices.map((d) => {
+                    const hostOrIp = d.ip_address || d.hostname;
+                    const recStatus =
+                      d.recording_status && d.recording_status !== "Idle"
+                        ? d.recording_status
+                        : d.online && (d.status === "Scanning" || d.status === "Error")
+                        ? d.status
+                        : d.recording_status || "Idle";
+                    return (
+                      <tr key={d.device_id} style={!d.online ? { opacity: 0.72 } : undefined}>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <strong className="mono-nowrap" dir="ltr">{d.device_id}</strong>
+                            {!d.enabled && <span className="badge badge-warning">معطّل</span>}
+                          </div>
+                          {hostOrIp ? (
+                            <div className="mono-nowrap" dir="ltr" style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                              {hostOrIp}
+                            </div>
+                          ) : (
+                            <div style={{ color: "var(--text-muted)", fontSize: 11 }}>بانتظار الاتصال</div>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td>
+                          <StatusBadge status={d.online ? "Connected" : "Disconnected"} />
+                        </td>
+                        <td>
+                          <StatusBadge status={recStatus} />
+                        </td>
+                        <td>
+                          <span className="mono-nowrap" dir="ltr">{d.metrics?.measurement_count ?? 0}</span>
+                        </td>
+                        <td>
+                          <span className="mono-nowrap" dir="ltr">
+                            {d.metrics?.last_rssi_dbm != null ? `${d.metrics.last_rssi_dbm} dBm` : "—"}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, whiteSpace: "nowrap" }}>
+                            <span
+                              className="tabular-nums"
+                              style={{ fontSize: 11.5, color: "var(--text-muted)" }}
+                              title={d.last_heartbeat ? formatDateTime(d.last_heartbeat) : ""}
+                            >
+                              {d.last_heartbeat ? formatRelativeTime(d.last_heartbeat) : "—"}
+                            </span>
+                            {onOpenNetworks && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost btn-icon"
+                                title="عرض شبكات Wi-Fi للجهاز"
+                                aria-label={`عرض شبكات ${d.device_id}`}
+                                onClick={() => onOpenNetworks(d.device_id)}
+                              >
+                                <Wifi size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
-        </div>
+        </section>
 
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">
-                <Activity size={16} /> سجل النشاط الفوري
-              </h3>
-              <div className="card-subtitle">تحديثات مباشرة للأجهزة والتسجيلات والملفات</div>
-            </div>
+        <section className="console-panel console-panel-flush">
+          <div className="console-panel-header">
+            <h3 className="console-panel-title">
+              <Activity size={15} aria-hidden="true" />
+              <span>سجل النشاط الفوري</span>
+              <InfoTooltip
+                text="بث مباشر لأحداث اتصال الأجهزة، عمليات المسح، التسجيلات، وحالة رفع الملفات."
+                label="حول سجل النشاط الفوري"
+              />
+            </h3>
             <div className="pill-tabs">
               {[
                 { id: "all", label: `الكل (${activityLog.length})` },
@@ -246,7 +309,7 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
             </div>
           </div>
 
-          <div style={{ maxHeight: 400, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
+          <div className="event-stream">
             {filteredActivity.length === 0 ? (
               <EmptyState
                 compact
@@ -261,38 +324,32 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
                   badge: "badge-neutral",
                 };
                 return (
-                  <div
-                    key={evt.id || idx}
-                    style={{
-                      padding: "9px 12px",
-                      borderRadius: 8,
-                      border: "1px solid var(--border-color)",
-                      background: "var(--bg-surface-2)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <div key={evt.id || idx} className="event-stream-row">
+                    <div className="event-stream-meta">
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                         <span className={`badge ${meta.badge}`}>{meta.label}</span>
                         {evt.device_id && (
-                          <span className="mono" dir="ltr" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          <span className="mono-nowrap" dir="ltr" style={{ fontSize: 11, color: "var(--text-muted)" }}>
                             {evt.device_id}
                           </span>
                         )}
                       </div>
-                      <span className="mono" dir="ltr" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      <span
+                        className="mono-nowrap"
+                        dir="ltr"
+                        style={{ fontSize: 11, color: "var(--text-muted)" }}
+                        title={evt.timestamp ? formatDateTime(evt.timestamp) : ""}
+                      >
                         {evt.timestamp ? formatTime(evt.timestamp) : ""}
                       </span>
                     </div>
-                    <div style={{ fontSize: 13 }}>{translateBackendMessage(evt.message)}</div>
+                    <div className="event-stream-msg">{translateBackendMessage(evt.message)}</div>
                   </div>
                 );
               })
             )}
           </div>
-        </div>
+        </section>
       </div>
     </>
   );

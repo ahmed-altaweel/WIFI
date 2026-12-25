@@ -1401,8 +1401,17 @@ export function ProcessingPage({
                       <div className="field-hint mono" dir="ltr" style={{ fontSize: 11 }}>
                         {r.pipeline_id === "pipeline_a_v5" ? "Pipeline A · V5" : "Pipeline B · Comprehensive"}
                       </div>
-                      <div className="field-hint mono" dir="ltr" style={{ fontSize: 11 }}>
-                        {formatDateTime(r.created_at)} {r.duration_seconds ? `· ${r.duration_seconds.toFixed(1)}s` : ""}
+                      <div
+                        className="field-hint"
+                        dir="ltr"
+                        style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
+                      >
+                        <span className="mono-nowrap">{formatDateTime(r.created_at)}</span>
+                        {r.duration_seconds ? (
+                          <span className="mono-nowrap" style={{ color: "var(--text-muted)" }}>
+                            ({r.duration_seconds.toFixed(1)}s)
+                          </span>
+                        ) : null}
                       </div>
                     </SelectableCard>
                   );
