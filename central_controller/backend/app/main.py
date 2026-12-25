@@ -129,6 +129,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        install_token_redaction_filters()
         container = ServiceContainer(settings)
         container.bootstrap()
         app.state.container = container

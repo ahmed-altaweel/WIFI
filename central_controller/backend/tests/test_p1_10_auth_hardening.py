@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import io
 import json
 import logging
 import sys
@@ -155,15 +156,33 @@ def test_p1_10_websocket_active_user_check_first_frame_auth_and_log_redaction(tm
             msg2 = ws_inact2.receive()
             assert msg2["type"] == "websocket.close" and msg2["code"] == 1008
 
-        # 5. Access logger / %-formatted record redacts token= in both msg and args!
+        # 5. Access logger & root logger redact token= in both msg and args even after uvicorn Config mutates levels!
         uvicorn_access = logging.getLogger("uvicorn.access")
         secret_tok = "eyJhbGciOiJIUzI1NiJ9.SECRET_JWT_PAYLOAD.SIG"
-        capsys.readouterr()
-        uvicorn_access.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:50000", "GET", f"/ws?token={secret_tok}", "1.1", 101)
-        uvicorn_access.info(f"GET /api/devices?token={secret_tok}")
-        out = capsys.readouterr().out
+        buf = io.StringIO()
+        cap_handler = logging.StreamHandler(buf)
+        cap_handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        prev_level = uvicorn_access.level
+        prev_disabled = uvicorn_access.disabled
+        uvicorn_access.disabled = False
+        uvicorn_access.setLevel(logging.INFO)
+        uvicorn_access.addHandler(cap_handler)
+        try:
+            uvicorn_access.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:50000", "GET", f"/ws?token={secret_tok}", "1.1", 101)
+            uvicorn_access.info(f"GET /api/devices?token={secret_tok}")
+        finally:
+            uvicorn_access.removeHandler(cap_handler)
+            uvicorn_access.setLevel(prev_level)
+            uvicorn_access.disabled = prev_disabled
+        out = buf.getvalue()
         assert secret_tok not in out
         assert out.count("token=[REDACTED]") == 2
+
+        capsys.readouterr()
+        logging.getLogger("vtw.test").info('%s %s', "GET", f"/api/devices?token={secret_tok}")
+        root_out = capsys.readouterr().out
+        assert secret_tok not in root_out
+        assert "token=[REDACTED]" in root_out
 
         # Direct filter test for dict/tuple %-args
         rec = logging.LogRecord(
