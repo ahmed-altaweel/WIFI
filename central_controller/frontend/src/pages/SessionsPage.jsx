@@ -3,11 +3,14 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Edit3,
   History,
   Play,
   Plus,
+  Radar,
   Radio,
   RefreshCw,
   Search,
@@ -22,16 +25,19 @@ import { Modal } from "../components/Modal";
 import { PageToolbar } from "../components/PageToolbar";
 import { QualityReportPanel } from "../components/QualityReportPanel";
 import { SelectableCard } from "../components/SelectableCard";
+import {
+  ReceiverNetworksCard,
+  SESSION_WIZARD_STEPS,
+  SessionBasicsFields,
+  SessionReviewStep,
+  SessionStorageFields,
+  SessionTimingFields,
+  WizardReceiverSelector,
+} from "../components/sessions/SessionFormSections";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { isolateLtr, translateBackendMessage } from "../utils/arTranslator";
 import { formatDateTime, formatTime, toLocalDateTimeInput } from "../utils/formatters";
-
-const TEMPLATE_LABELS = {
-  template_a: "قالب أ: معرف الجلسة / معرف الاستقبال / الملف",
-  template_b: "قالب ب: معرف الجلسة / معرف الاستقبال / معرف التسجيل / الملف",
-  template_c: "قالب ج: معرف الجلسة / معرف الاستقبال / التاريخ / الملف",
-};
 
 const ACTIVE_REC_STATUSES = new Set(["Configuring", "Scheduled", "Recording", "Stopping"]);
 const NON_OVERRIDABLE_REC_STATUSES = new Set(["Stopping", "Stopped", "Completed", "Error", "Failed", "Cancelled"]);
@@ -40,7 +46,16 @@ function buildSessionEditorSnapshot(fields) {
   return JSON.stringify(fields);
 }
 
-export function SessionsPage({ devices, schemas, storageConfig, liveProgress, onRefreshAll, reconnectCount = 0 }) {
+export function SessionsPage({
+  devices,
+  schemas,
+  storageConfig,
+  liveProgress,
+  lastScanEvent = null,
+  lastCommandEvent = null,
+  onRefreshAll,
+  reconnectCount = 0,
+}) {
   const [sessions, setSessions] = useState([]);
   const [sessionSearch, setSessionSearch] = useState("");
   const [selectedSessionId, setSelectedSessionId] = useState("");
@@ -48,9 +63,13 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
   const [validation, setValidation] = useState(null);
   const [showEditor, setShowEditor] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [wizardStep, setWizardStep] = useState(1);
   const [modalError, setModalError] = useState("");
   const [busyAction, setBusyAction] = useState("");
   const [savingSession, setSavingSession] = useState(false);
+  const [scanningByDevice, setScanningByDevice] = useState({});
+  const [pendingScanCmdByDevice, setPendingScanCmdByDevice] = useState({});
+  const [scanNotice, setScanNotice] = useState(null);
   const [qualityReport, setQualityReport] = useState(null);
   const [qualityLoading, setQualityLoading] = useState(false);
   const [qualityError, setQualityError] = useState("");
@@ -60,6 +79,14 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
   const selectedSessionIdRef = useRef(selectedSessionId);
   selectedSessionIdRef.current = selectedSessionId;
   const recordingsReqRef = useRef(0);
+  const networksReqSeqRef = useRef({});
+  const editorOpenSeqRef = useRef(0);
+  const scanTimersRef = useRef({});
+  const showEditorRef = useRef(showEditor);
+  showEditorRef.current = showEditor;
+  const pendingScanCmdRef = useRef({});
+  const lastHandledScanRef = useRef(lastScanEvent);
+  const lastHandledCmdRef = useRef(lastCommandEvent);
   const { notice, clearNotice, showError, showSuccess, showInfo } = useNotice();
 
   // Session form state
@@ -68,6 +95,8 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
   const [selectedReceivers, setSelectedReceivers] = useState([]);
   const [deviceNetworks, setDeviceNetworks] = useState({});
   const [networkSelections, setNetworkSelections] = useState({});
+  const deviceNetworksRef = useRef(deviceNetworks);
+  deviceNetworksRef.current = deviceNetworks;
   const [schemaId, setSchemaId] = useState("");
   const [outputFormats, setOutputFormats] = useState(["CSV"]);
   const [scanInterval, setScanInterval] = useState(0.5);
@@ -167,29 +196,180 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     }
   }, [liveProgress, selectedSessionId, loadRecordings, loadSessions]);
 
-  const loadNetworksForDevices = async (devIds, { force = true } = {}) => {
-    const fetched = {};
+  const clearScanForDevice = useCallback((devId) => {
+    if (scanTimersRef.current[devId]) {
+      clearTimeout(scanTimersRef.current[devId]);
+      delete scanTimersRef.current[devId];
+    }
+    if (devId in pendingScanCmdRef.current) {
+      const nextRef = { ...pendingScanCmdRef.current };
+      delete nextRef[devId];
+      pendingScanCmdRef.current = nextRef;
+    }
+    setScanningByDevice((prev) => {
+      if (!prev[devId]) return prev;
+      return { ...prev, [devId]: false };
+    });
+    setPendingScanCmdByDevice((prev) => {
+      if (!(devId in prev)) return prev;
+      const next = { ...prev };
+      delete next[devId];
+      return next;
+    });
+  }, []);
+
+  const clearAllScanState = useCallback(() => {
+    Object.values(scanTimersRef.current).forEach((timerId) => clearTimeout(timerId));
+    scanTimersRef.current = {};
+    pendingScanCmdRef.current = {};
+    setScanningByDevice({});
+    setPendingScanCmdByDevice({});
+    setScanNotice(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      Object.values(scanTimersRef.current).forEach((timerId) => clearTimeout(timerId));
+      scanTimersRef.current = {};
+    };
+  }, []);
+
+  const loadNetworksForDevices = useCallback(async (devIds, { force = true } = {}) => {
+    const reqTokens = {};
+    for (const id of devIds) {
+      reqTokens[id] = (networksReqSeqRef.current[id] || 0) + 1;
+      networksReqSeqRef.current[id] = reqTokens[id];
+    }
+    const accepted = {};
     await Promise.all(
       devIds.map(async (id) => {
-        if (!force && deviceNetworks[id]) {
-          fetched[id] = deviceNetworks[id];
+        if (!force && deviceNetworksRef.current[id]) {
+          if (networksReqSeqRef.current[id] === reqTokens[id]) {
+            accepted[id] = deviceNetworksRef.current[id];
+          }
           return;
         }
         try {
-          fetched[id] = await apiRequest(`/api/devices/${encodeURIComponent(id)}/networks`);
+          const list = await apiRequest(`/api/devices/${encodeURIComponent(id)}/networks`);
+          if (networksReqSeqRef.current[id] === reqTokens[id]) {
+            accepted[id] = list;
+          }
         } catch {
-          fetched[id] = [];
+          if (networksReqSeqRef.current[id] === reqTokens[id]) {
+            accepted[id] = [];
+          }
         }
       })
     );
-    setDeviceNetworks((prev) => ({ ...prev, ...fetched }));
-    return { ...deviceNetworks, ...fetched };
+    if (Object.keys(accepted).length > 0) {
+      setDeviceNetworks((prev) => {
+        const merged = { ...prev, ...accepted };
+        deviceNetworksRef.current = merged;
+        return merged;
+      });
+    }
+    return { ...deviceNetworksRef.current, ...accepted };
+  }, []);
+
+  useEffect(() => {
+    if (!lastScanEvent || lastScanEvent === lastHandledScanRef.current) return;
+    lastHandledScanRef.current = lastScanEvent;
+    if (!showEditorRef.current || !lastScanEvent.device_id) return;
+    const devId = lastScanEvent.device_id;
+    clearScanForDevice(devId);
+    loadNetworksForDevices([devId], { force: true });
+    setScanNotice({
+      type: "success",
+      text: `اكتمل مسح Wi-Fi للجهاز ${isolateLtr(devId)} (${lastScanEvent.networks?.length ?? 0} شبكة). تم الحفاظ على اختياراتك الحالية.`,
+    });
+  }, [lastScanEvent, clearScanForDevice, loadNetworksForDevices]);
+
+  useEffect(() => {
+    if (!lastCommandEvent || lastCommandEvent === lastHandledCmdRef.current) return;
+    if (!showEditorRef.current || !lastCommandEvent.command_id) return;
+    if (lastCommandEvent.status !== "failed" && lastCommandEvent.status !== "timed_out") return;
+    const matchedEntry = Object.entries(pendingScanCmdRef.current).find(
+      ([, cmdId]) => cmdId === lastCommandEvent.command_id
+    );
+    if (!matchedEntry) return;
+    lastHandledCmdRef.current = lastCommandEvent;
+    const [devId] = matchedEntry;
+    clearScanForDevice(devId);
+    setScanNotice({
+      type: "danger",
+      text:
+        translateBackendMessage(lastCommandEvent.error_message) ||
+        `فشل تنفيذ أمر مسح Wi-Fi للجهاز ${isolateLtr(devId)}.`,
+    });
+  }, [lastCommandEvent, pendingScanCmdByDevice, clearScanForDevice]);
+
+  const handleScanDeviceNetworks = async (devId) => {
+    if (!devId) return;
+    if (scanTimersRef.current[devId]) {
+      clearTimeout(scanTimersRef.current[devId]);
+      delete scanTimersRef.current[devId];
+    }
+    setScanningByDevice((prev) => ({ ...prev, [devId]: true }));
+    setScanNotice({
+      type: "info",
+      text: `تم إرسال أمر مسح Wi-Fi للجهاز ${isolateLtr(devId)}. بانتظار نتائج جهاز الاستقبال...`,
+    });
+    try {
+      const cmd = await apiRequest(`/api/devices/${encodeURIComponent(devId)}/scan`, { method: "POST" });
+      if (!showEditorRef.current) return;
+      const cmdId = cmd?.command_id || "";
+      pendingScanCmdRef.current = { ...pendingScanCmdRef.current, [devId]: cmdId };
+      setPendingScanCmdByDevice((prev) => ({ ...prev, [devId]: cmdId }));
+      scanTimersRef.current[devId] = setTimeout(() => {
+        delete scanTimersRef.current[devId];
+        if (!showEditorRef.current) return;
+        const nextRef = { ...pendingScanCmdRef.current };
+        delete nextRef[devId];
+        pendingScanCmdRef.current = nextRef;
+        setScanningByDevice((prev) => ({ ...prev, [devId]: false }));
+        setPendingScanCmdByDevice((prev) => {
+          const next = { ...prev };
+          delete next[devId];
+          return next;
+        });
+        setScanNotice({
+          type: "danger",
+          text: `انتهت مهلة انتظار نتائج مسح Wi-Fi للجهاز ${isolateLtr(devId)} (15 ثانية) دون استجابة.`,
+        });
+      }, 15000);
+    } catch (err) {
+      if (!showEditorRef.current) return;
+      setScanningByDevice((prev) => ({ ...prev, [devId]: false }));
+      setScanNotice({
+        type: "danger",
+        text: translateBackendMessage(err.message) || err.message,
+      });
+    }
+  };
+
+  const handleScanAllSelected = () => {
+    const onlineTargets = selectedReceivers.filter(
+      (id) => devices.find((d) => d.device_id === id)?.online
+    );
+    if (onlineTargets.length === 0) {
+      setScanNotice({
+        type: "danger",
+        text: "لا توجد أجهزة استقبال متصلة حالياً من بين الأجهزة المختارة.",
+      });
+      return;
+    }
+    onlineTargets.forEach((id) => handleScanDeviceNetworks(id));
   };
 
   const openCreateModal = async () => {
+    const openSeq = ++editorOpenSeqRef.current;
     clearNotice();
+    clearAllScanState();
+    lastHandledScanRef.current = lastScanEvent;
+    lastHandledCmdRef.current = lastCommandEvent;
     setModalError("");
     setEditingId(null);
+    setWizardStep(1);
     const nextName = `تجربة ${formatTime(new Date().toISOString())}`;
     const enabledIds = devices.filter((d) => d.enabled).map((d) => d.device_id);
     const nextSchemaId = schemas[0]?.schema_id || "";
@@ -214,6 +394,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     setFilenamePattern(nextPattern);
 
     const netsMap = await loadNetworksForDevices(devices.map((d) => d.device_id), { force: true });
+    if (editorOpenSeqRef.current !== openSeq) return;
     const initSel = {};
     for (const id of enabledIds) {
       initSel[id] = (netsMap[id] || [])
@@ -245,9 +426,14 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
   };
 
   const openEditModal = async (sess) => {
+    const openSeq = ++editorOpenSeqRef.current;
     clearNotice();
+    clearAllScanState();
+    lastHandledScanRef.current = lastScanEvent;
+    lastHandledCmdRef.current = lastCommandEvent;
     setModalError("");
     setEditingId(sess.session_id);
+    setWizardStep(1);
     const rc = sess.recording_config || {};
     const sc = sess.storage_config || {};
     const nextName = sess.name;
@@ -305,6 +491,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
       })
     );
     await loadNetworksForDevices(devices.map((d) => d.device_id), { force: true });
+    if (editorOpenSeqRef.current !== openSeq) return;
     setShowEditor(true);
   };
 
@@ -314,14 +501,15 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     } else {
       setSelectedReceivers((prev) => [...prev, devId]);
       const netsMap = await loadNetworksForDevices([devId], { force: true });
-      if (!networkSelections[devId]) {
-        setNetworkSelections((prev) => ({
+      setNetworkSelections((prev) => {
+        if (prev[devId]) return prev;
+        return {
           ...prev,
           [devId]: (netsMap[devId] || [])
             .filter((n) => n.selected)
             .map((n) => ({ bssid: n.bssid, ssid: n.ssid, transmitter_id: n.transmitter_id })),
-        }));
-      }
+        };
+      });
     }
   };
 
@@ -352,8 +540,57 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     );
   };
 
+  const selectedSchemaObj = useMemo(
+    () => schemas.find((item) => item.schema_id === schemaId) || null,
+    [schemas, schemaId]
+  );
+
+  const handleSchemaChange = (nextId) => {
+    setSchemaId(nextId);
+    const sc = schemas.find((item) => item.schema_id === nextId);
+    if (sc?.output_formats?.length && !editingId) {
+      setOutputFormats([...sc.output_formats]);
+    }
+  };
+
+  const validateWizardStep = (stepToCheck) => {
+    if (stepToCheck === 1) {
+      if (!name.trim()) {
+        setModalError("يرجى إدخال اسم الجلسة قبل المتابعة.");
+        return false;
+      }
+      if (!schemaId) {
+        setModalError("يرجى اختيار بنية البيانات.");
+        return false;
+      }
+      if (selectedReceivers.length === 0) {
+        setModalError("يرجى اختيار جهاز استقبال واحد على الأقل.");
+        return false;
+      }
+    }
+    if (stepToCheck === 3) {
+      if (!(Number(scanInterval) > 0) || !(Number(scanWait) > 0)) {
+        setModalError("يجب أن يكون فاصل المسح وزمن الانتظار أكبر من صفر.");
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const goToWizardStep = (targetStep) => {
+    setModalError("");
+    if (targetStep > wizardStep && !validateWizardStep(wizardStep)) {
+      return;
+    }
+    setWizardStep(targetStep);
+  };
+
   const handleSaveSession = async (e) => {
     e.preventDefault();
+    if (!editingId && wizardStep < 4) {
+      goToWizardStep(wizardStep + 1);
+      return;
+    }
     setModalError("");
     clearNotice();
     setSavingSession(true);
@@ -585,13 +822,18 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
 
   const isEditorDirty = showEditor && editorBaseline !== "" && currentEditorSnapshot !== editorBaseline;
 
+  const closeEditorDirectly = () => {
+    clearAllScanState();
+    setModalError("");
+    setShowEditor(false);
+  };
+
   const requestCloseEditor = () => {
     if (isEditorDirty) {
       setConfirmDiscardEditor(true);
       return;
     }
-    setModalError("");
-    setShowEditor(false);
+    closeEditorDirectly();
   };
 
   return (
@@ -964,10 +1206,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
           title={editingId ? "تعديل جلسة التسجيل" : "إنشاء جلسة تسجيل جديدة"}
           closeOnBackdrop={false}
           dirty={isEditorDirty}
-          onClose={() => {
-            setModalError("");
-            setShowEditor(false);
-          }}
+          onClose={closeEditorDirectly}
           maxWidth="900px"
         >
           <form onSubmit={handleSaveSession} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -975,281 +1214,306 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
               {modalError}
             </AlertBanner>
 
-            <div className="section-block">
-              <div className="section-title">1. البيانات الأساسية وبنية الإخراج</div>
-              <div className="form-grid">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="sess-name">اسم الجلسة</label>
-                  <input
-                    id="sess-name"
-                    className="input"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="sess-schema">بنية البيانات</label>
-                  <select
-                    id="sess-schema"
-                    className="select"
-                    value={schemaId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setSchemaId(nextId);
-                      const sc = schemas.find((item) => item.schema_id === nextId);
-                      if (sc?.output_formats?.length && !editingId) {
-                        setOutputFormats([...sc.output_formats]);
-                      }
-                    }}
-                    required
-                  >
-                    {schemas.map((sc) => (
-                      <option key={sc.schema_id} value={sc.schema_id}>
-                        {sc.name} (v{sc.version})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="form-grid">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="sess-desc">الوصف</label>
-                  <input
-                    id="sess-desc"
-                    className="input"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="ملاحظات اختيارية حول التجربة أو البيئة"
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label">صيغ الإخراج</label>
-                  <div className="row-actions" style={{ paddingTop: 6 }}>
-                    {["CSV", "JSON", "JSONL"].map((fmt) => (
-                      <label key={fmt} style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                        <input type="checkbox" checked={outputFormats.includes(fmt)} onChange={() => toggleFormat(fmt)} />
-                        <span className="mono">{fmt}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="section-block">
-              <div className="section-title">2. أجهزة الاستقبال والشبكات المستهدفة</div>
-              {devices.length === 0 ? (
-                <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
-                  لا توجد أجهزة استقبال مهيأة. أضف جهازاً من صفحة إدارة الأجهزة أولاً.
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {devices.map((d) => {
-                    const active = selectedReceivers.includes(d.device_id);
-                    const nets = deviceNetworks[d.device_id] || [];
-                    const chosen = networkSelections[d.device_id] || [];
+            {!editingId ? (
+              <>
+                <div className="wizard-stepper" role="tablist" aria-label="خطوات إنشاء جلسة التسجيل">
+                  {SESSION_WIZARD_STEPS.map((st) => {
+                    const isActive = wizardStep === st.id;
+                    const isDone = wizardStep > st.id;
                     return (
-                      <div
-                        key={d.device_id}
-                        style={{
-                          border: `1px solid ${active ? "var(--accent)" : "var(--border-color)"}`,
-                          borderRadius: 8,
-                          padding: 10,
-                          background: "var(--bg-surface)",
-                        }}
+                      <button
+                        key={st.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        className={`wizard-step-btn ${isActive ? "active" : ""} ${isDone ? "done" : ""}`.trim()}
+                        onClick={() => goToWizardStep(st.id)}
                       >
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                          <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, cursor: "pointer" }}>
-                            <input type="checkbox" checked={active} onChange={() => toggleReceiver(d.device_id)} />
-                            <span className="mono">{d.device_id}</span>
-                            <span style={{ fontWeight: 400, color: "var(--text-muted)", fontSize: 12.5 }}>
-                              ({d.hostname || "غير مسجل"})
-                            </span>
-                          </label>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            {active && nets.some((n) => n.selected) && (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => applySavedDeviceSelections(d.device_id)}
-                              >
-                                تطبيق المحدد مسبقاً
-                              </button>
-                            )}
-                            <StatusBadge status={d.online ? "Connected" : "Offline"} />
-                          </div>
-                        </div>
-                        {active && (
-                          <div style={{ marginTop: 8, paddingInlineStart: 22, display: "flex", flexWrap: "wrap", gap: 8 }}>
-                            {nets.length === 0 ? (
-                              <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                                لا توجد شبكات ممسوحة لهذا الجهاز بعد.
-                              </span>
-                            ) : (
-                              nets.map((n) => {
-                                const checked = chosen.some((c) => c.bssid === n.bssid);
-                                return (
-                                  <label
-                                    key={n.bssid}
-                                    style={{
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      gap: 6,
-                                      fontSize: 12,
-                                      padding: "4px 8px",
-                                      borderRadius: 6,
-                                      border: "1px solid var(--border-color)",
-                                      background: checked ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => toggleSessionNetwork(d.device_id, n)}
-                                    />
-                                    <span dir="ltr">
-                                      {n.transmitter_id ? `[${n.transmitter_id}] ` : ""}
-                                      {n.ssid || "(شبكة مخفية)"} ({n.bssid})
-                                    </span>
-                                  </label>
-                                );
-                              })
-                            )}
-                          </div>
-                        )}
-                      </div>
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {isDone ? "✓" : `${st.id}.`}
+                        </span>
+                        <span>{st.title}</span>
+                      </button>
                     );
                   })}
                 </div>
-              )}
-            </div>
 
-            <div className="section-block">
-              <div className="section-title">3. توقيت القياس والمسح</div>
-              <div className="form-grid">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="sess-interval">فاصل المسح (ثانية)</label>
-                  <input
-                    id="sess-interval"
-                    className="input ltr-input"
-                    dir="ltr"
-                    type="number"
-                    step="0.1"
-                    min="0.1"
-                    value={scanInterval}
-                    onChange={(e) => setScanInterval(e.target.value)}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="sess-wait">زمن انتظار المسح (ثانية)</label>
-                  <input
-                    id="sess-wait"
-                    className="input ltr-input"
-                    dir="ltr"
-                    type="number"
-                    step="0.1"
-                    min="0.1"
-                    value={scanWait}
-                    onChange={(e) => setScanWait(e.target.value)}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="sess-duration">المدة (ثانية، اختياري)</label>
-                  <input
-                    id="sess-duration"
-                    className="input ltr-input"
-                    dir="ltr"
-                    type="number"
-                    min="1"
-                    placeholder="مستمر حتى الإيقاف"
-                    value={durationSeconds}
-                    onChange={(e) => setDurationSeconds(e.target.value)}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="sess-scheduled">بدء مجدول (اختياري)</label>
-                  <input
-                    id="sess-scheduled"
-                    className="input ltr-input"
-                    dir="ltr"
-                    type="datetime-local"
-                    value={scheduledStart}
-                    onChange={(e) => setScheduledStart(e.target.value)}
-                  />
-                </div>
-              </div>
+                {wizardStep === 1 && (
+                  <div className="section-block" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    <div className="section-title">1. البيانات الأساسية وبنية الإخراج</div>
+                    <SessionBasicsFields
+                      name={name}
+                      onNameChange={setName}
+                      schemaId={schemaId}
+                      onSchemaChange={handleSchemaChange}
+                      schemas={schemas}
+                      description={description}
+                      onDescriptionChange={setDescription}
+                      outputFormats={outputFormats}
+                      onToggleFormat={toggleFormat}
+                    />
+                    <div className="section-title" style={{ marginTop: 4 }}>أجهزة الاستقبال المشاركة</div>
+                    <WizardReceiverSelector
+                      devices={devices}
+                      selectedReceivers={selectedReceivers}
+                      networkSelections={networkSelections}
+                      onToggleReceiver={toggleReceiver}
+                    />
+                  </div>
+                )}
 
-              <div className="row-actions" style={{ gap: 16 }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                  <input type="checkbox" checked={autoStop} onChange={(e) => setAutoStop(e.target.checked)} />
-                  <span>إيقاف تلقائي عند انتهاء المدة</span>
-                </label>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                  <input type="checkbox" checked={recordMissing} onChange={(e) => setRecordMissing(e.target.checked)} />
-                  <span>تسجيل القراءات المفقودة كـ null/MISSING</span>
-                </label>
-              </div>
-            </div>
+                {wizardStep === 2 && (
+                  <div className="section-block" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                      <div className="section-title" style={{ marginBottom: 0 }}>
+                        2. الشبكات المستهدفة والمسح السريع
+                      </div>
+                      {selectedReceivers.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={handleScanAllSelected}
+                          disabled={selectedReceivers.every((id) => scanningByDevice[id])}
+                        >
+                          <Radar size={14} /> مسح الشبكات المتصلة
+                        </button>
+                      )}
+                    </div>
+                    {scanNotice && (
+                      <AlertBanner type={scanNotice.type} onClose={() => setScanNotice(null)}>
+                        {scanNotice.text}
+                      </AlertBanner>
+                    )}
+                    {selectedReceivers.length === 0 ? (
+                      <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
+                        يرجى اختيار جهاز استقبال واحد على الأقل في الخطوة السابقة.
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        {devices
+                          .filter((d) => selectedReceivers.includes(d.device_id))
+                          .map((d) => (
+                            <ReceiverNetworksCard
+                              key={d.device_id}
+                              device={d}
+                              active
+                              showReceiverCheckbox={false}
+                              nets={deviceNetworks[d.device_id] || []}
+                              chosen={networkSelections[d.device_id] || []}
+                              isScanning={Boolean(scanningByDevice[d.device_id])}
+                              onToggleReceiver={toggleReceiver}
+                              onApplySaved={applySavedDeviceSelections}
+                              onScanDevice={handleScanDeviceNetworks}
+                              onToggleNetwork={toggleSessionNetwork}
+                            />
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-            <div className="section-block">
-              <div className="section-title">4. تنظيم التخزين المركزي</div>
-              <div className="form-grid">
-                <div className="field-group">
-                  <label className="field-label">مجلد التخزين المركزي</label>
-                  <select className="select mono" dir="ltr" value={destRoot} onChange={(e) => setDestRoot(e.target.value)}>
-                    {(storageConfig?.allowed_roots || [storageConfig?.default_root]).filter(Boolean).map((r) => (
-                      <option key={r} value={r}>{r}</option>
-                    ))}
-                  </select>
+                {wizardStep === 3 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    <div className="section-block">
+                      <div className="section-title">3. توقيت القياس والمسح</div>
+                      <SessionTimingFields
+                        scanInterval={scanInterval}
+                        onScanIntervalChange={setScanInterval}
+                        scanWait={scanWait}
+                        onScanWaitChange={setScanWait}
+                        durationSeconds={durationSeconds}
+                        onDurationSecondsChange={setDurationSeconds}
+                        scheduledStart={scheduledStart}
+                        onScheduledStartChange={setScheduledStart}
+                        autoStop={autoStop}
+                        onAutoStopChange={setAutoStop}
+                        recordMissing={recordMissing}
+                        onRecordMissingChange={setRecordMissing}
+                      />
+                    </div>
+                    <div className="section-block">
+                      <div className="section-title">4. تنظيم التخزين المركزي</div>
+                      <SessionStorageFields
+                        storageConfig={storageConfig}
+                        destRoot={destRoot}
+                        onDestRootChange={setDestRoot}
+                        dirTemplate={dirTemplate}
+                        onDirTemplateChange={setDirTemplate}
+                        sessionFolder={sessionFolder}
+                        onSessionFolderChange={setSessionFolder}
+                        filenamePattern={filenamePattern}
+                        onFilenamePatternChange={setFilenamePattern}
+                        storagePathPreview={storagePathPreview}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {wizardStep === 4 && (
+                  <SessionReviewStep
+                    name={name}
+                    description={description}
+                    schemaName={selectedSchemaObj ? `${selectedSchemaObj.name} (v${selectedSchemaObj.version})` : schemaId}
+                    outputFormats={outputFormats}
+                    selectedReceivers={selectedReceivers}
+                    networkSelections={networkSelections}
+                    scanInterval={scanInterval}
+                    scanWait={scanWait}
+                    durationSeconds={durationSeconds}
+                    scheduledStart={scheduledStart}
+                    autoStop={autoStop}
+                    recordMissing={recordMissing}
+                    destRoot={destRoot}
+                    dirTemplate={dirTemplate}
+                    storagePathPreview={storagePathPreview}
+                    onJumpStep={(st) => {
+                      setModalError("");
+                      setWizardStep(st);
+                    }}
+                  />
+                )}
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button type="button" className="btn" onClick={requestCloseEditor}>
+                      إلغاء
+                    </button>
+                    {wizardStep > 1 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => goToWizardStep(wizardStep - 1)}
+                      >
+                        <ChevronRight size={14} /> السابق
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {wizardStep < 4 ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => goToWizardStep(wizardStep + 1)}
+                      >
+                        التالي <ChevronLeft size={14} />
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={selectedReceivers.length === 0 || savingSession}
+                      >
+                        {savingSession ? "جاري الإنشاء..." : "إنشاء الجلسة"}
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="field-group">
-                  <label className="field-label">قالب بنية المجلدات</label>
-                  <select className="select" value={dirTemplate} onChange={(e) => setDirTemplate(e.target.value)}>
-                    {(storageConfig?.available_templates || []).map((t) => (
-                      <option key={t.id} value={t.id}>{TEMPLATE_LABELS[t.id] || t.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field-group">
-                  <label className="field-label">اسم مجلد الجلسة (اختياري)</label>
-                  <input
-                    className="input ltr-input"
-                    dir="ltr"
-                    value={sessionFolder}
-                    onChange={(e) => setSessionFolder(e.target.value)}
-                    placeholder="افتراضياً معرف الجلسة"
+              </>
+            ) : (
+              <>
+                <div className="section-block">
+                  <div className="section-title">1. البيانات الأساسية وبنية الإخراج</div>
+                  <SessionBasicsFields
+                    name={name}
+                    onNameChange={setName}
+                    schemaId={schemaId}
+                    onSchemaChange={handleSchemaChange}
+                    schemas={schemas}
+                    description={description}
+                    onDescriptionChange={setDescription}
+                    outputFormats={outputFormats}
+                    onToggleFormat={toggleFormat}
                   />
                 </div>
-                <div className="field-group">
-                  <label className="field-label">نمط اسم الملف</label>
-                  <input
-                    className="input mono"
-                    dir="ltr"
-                    value={filenamePattern}
-                    onChange={(e) => setFilenamePattern(e.target.value)}
+
+                <div className="section-block">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                    <div className="section-title" style={{ marginBottom: 0 }}>2. أجهزة الاستقبال والشبكات المستهدفة</div>
+                    {selectedReceivers.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={handleScanAllSelected}
+                        disabled={selectedReceivers.every((id) => scanningByDevice[id])}
+                      >
+                        <Radar size={14} /> مسح الشبكات المتصلة
+                      </button>
+                    )}
+                  </div>
+                  {scanNotice && (
+                    <AlertBanner type={scanNotice.type} onClose={() => setScanNotice(null)}>
+                      {scanNotice.text}
+                    </AlertBanner>
+                  )}
+                  {devices.length === 0 ? (
+                    <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
+                      لا توجد أجهزة استقبال مهيأة. أضف جهازاً من صفحة إدارة الأجهزة أولاً.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {devices.map((d) => (
+                        <ReceiverNetworksCard
+                          key={d.device_id}
+                          device={d}
+                          active={selectedReceivers.includes(d.device_id)}
+                          showReceiverCheckbox
+                          nets={deviceNetworks[d.device_id] || []}
+                          chosen={networkSelections[d.device_id] || []}
+                          isScanning={Boolean(scanningByDevice[d.device_id])}
+                          onToggleReceiver={toggleReceiver}
+                          onApplySaved={applySavedDeviceSelections}
+                          onScanDevice={handleScanDeviceNetworks}
+                          onToggleNetwork={toggleSessionNetwork}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="section-block">
+                  <div className="section-title">3. توقيت القياس والمسح</div>
+                  <SessionTimingFields
+                    scanInterval={scanInterval}
+                    onScanIntervalChange={setScanInterval}
+                    scanWait={scanWait}
+                    onScanWaitChange={setScanWait}
+                    durationSeconds={durationSeconds}
+                    onDurationSecondsChange={setDurationSeconds}
+                    scheduledStart={scheduledStart}
+                    onScheduledStartChange={setScheduledStart}
+                    autoStop={autoStop}
+                    onAutoStopChange={setAutoStop}
+                    recordMissing={recordMissing}
+                    onRecordMissingChange={setRecordMissing}
                   />
                 </div>
-              </div>
-              <div className="field-hint">
-                معاينة المسار الناتج: <span className="mono" dir="ltr">{storagePathPreview}</span>
-              </div>
-            </div>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button
-                type="button"
-                className="btn"
-                onClick={requestCloseEditor}
-              >
-                إلغاء
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={selectedReceivers.length === 0 || savingSession}>
-                {savingSession ? "جاري الحفظ..." : "حفظ الجلسة"}
-              </button>
-            </div>
+                <div className="section-block">
+                  <div className="section-title">4. تنظيم التخزين المركزي</div>
+                  <SessionStorageFields
+                    storageConfig={storageConfig}
+                    destRoot={destRoot}
+                    onDestRootChange={setDestRoot}
+                    dirTemplate={dirTemplate}
+                    onDirTemplateChange={setDirTemplate}
+                    sessionFolder={sessionFolder}
+                    onSessionFolderChange={setSessionFolder}
+                    filenamePattern={filenamePattern}
+                    onFilenamePatternChange={setFilenamePattern}
+                    storagePathPreview={storagePathPreview}
+                  />
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button type="button" className="btn" onClick={requestCloseEditor}>
+                    إلغاء
+                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={selectedReceivers.length === 0 || savingSession}>
+                    {savingSession ? "جاري الحفظ..." : "حفظ الجلسة"}
+                  </button>
+                </div>
+              </>
+            )}
           </form>
         </Modal>
       )}
@@ -1262,8 +1526,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
         variant="warning"
         onConfirm={() => {
           setConfirmDiscardEditor(false);
-          setModalError("");
-          setShowEditor(false);
+          closeEditorDirectly();
         }}
         onCancel={() => setConfirmDiscardEditor(false)}
       />

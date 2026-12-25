@@ -326,6 +326,8 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 schemas={schemas}
                 storageConfig={storageConfig}
                 liveProgress={liveProgress}
+                lastScanEvent={lastScanEvent}
+                lastCommandEvent={lastCommandEvent}
                 onRefreshAll={loadAll}
                 reconnectCount={reconnectCount}
               />
