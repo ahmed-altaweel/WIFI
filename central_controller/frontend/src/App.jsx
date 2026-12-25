@@ -246,7 +246,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
             </span>
           </div>
           <div style={{ color: "var(--text-sidebar-muted)", marginTop: 2, fontSize: 11.5 }}>
-            المستخدم: <strong style={{ color: "#e2e8f0" }}>{username}</strong>
+            المستخدم: <strong style={{ color: "var(--text-sidebar-active)" }}>{username}</strong>
           </div>
         </div>
       </aside>

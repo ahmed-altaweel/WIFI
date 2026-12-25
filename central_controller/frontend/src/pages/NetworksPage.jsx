@@ -4,6 +4,8 @@ import { apiRequest } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
+import { LoadingState } from "../components/LoadingState";
+import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { formatTime } from "../utils/formatters";
@@ -358,16 +360,12 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
           <AlertBanner notice={notice} onClose={clearNotice} style={{ marginBottom: 12 }} />
 
           {networks.length > 0 && (
-            <div className="filter-bar">
-              <div className="search-box">
-                <Search size={14} className="search-box-icon" />
-                <input
-                  className="input"
-                  placeholder="بحث بـ SSID أو BSSID أو معرف المرسل..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
+            <PageToolbar
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="بحث بـ SSID أو BSSID أو معرف المرسل..."
+              searchLabel="البحث في الشبكات المكتشفة"
+            >
               <div className="row-actions">
                 <select
                   className="select"
@@ -418,13 +416,11 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
                   </>
                 )}
               </div>
-            </div>
+            </PageToolbar>
           )}
 
           {loading ? (
-            <div style={{ textAlign: "center", padding: 32, color: "var(--text-muted)" }}>
-              جاري تحميل الشبكات المكتشفة...
-            </div>
+            <LoadingState label="جاري تحميل الشبكات المكتشفة..." />
           ) : networks.length === 0 ? (
             <EmptyState
               icon={Radar}
@@ -475,7 +471,7 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
                     return (
                       <tr
                         key={n.bssid}
-                        style={draft.selected ? { background: "var(--accent-soft)" } : undefined}
+                        className={draft.selected ? "row-selected" : undefined}
                       >
                         <td>
                           <input
@@ -497,10 +493,10 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
                         <td style={{ fontWeight: 500 }}>
                           {n.ssid || <em style={{ color: "var(--text-muted)" }}>(شبكة مخفية)</em>}
                         </td>
-                        <td className="mono">{n.bssid}</td>
+                        <td className="mono" dir="ltr">{n.bssid}</td>
                         <td>
                           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span className="mono" style={{ minWidth: 66 }}>
+                            <span className="mono" dir="ltr" style={{ minWidth: 66 }}>
                               {rssi != null ? `${rssi} dBm` : "—"}
                             </span>
                             <div
@@ -523,12 +519,12 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
                             </div>
                           </div>
                         </td>
-                        <td className="mono">
+                        <td className="mono" dir="ltr">
                           {n.frequency_mhz ?? "—"} MHz {n.channel != null ? `(CH ${n.channel})` : ""}
                         </td>
                         <td>{n.band || "—"}</td>
                         <td>{n.security || "—"}</td>
-                        <td className="mono" style={{ fontSize: 11.5 }}>
+                        <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                           {n.last_seen_at ? formatTime(n.last_seen_at) : "—"}
                         </td>
                       </tr>

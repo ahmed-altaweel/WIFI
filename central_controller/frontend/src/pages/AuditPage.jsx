@@ -3,6 +3,7 @@ import { RefreshCw, Search, ShieldAlert, Terminal } from "lucide-react";
 import { apiRequest } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
 import { EmptyState } from "../components/EmptyState";
+import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { formatDateTime } from "../utils/formatters";
@@ -114,16 +115,12 @@ export function AuditPage({ lastCommandEvent, reconnectCount = 0 }) {
         </div>
 
         {commands.length > 0 && (
-          <div className="filter-bar">
-            <div className="search-box">
-              <Search size={14} className="search-box-icon" />
-              <input
-                className="input"
-                placeholder="بحث بمعرف الأمر، الجهاز، أو الإجراء..."
-                value={cmdSearch}
-                onChange={(e) => setCmdSearch(e.target.value)}
-              />
-            </div>
+          <PageToolbar
+            search={cmdSearch}
+            onSearchChange={setCmdSearch}
+            searchPlaceholder="بحث بمعرف الأمر، الجهاز، أو الإجراء..."
+            searchLabel="البحث في سجل الأوامر"
+          >
             <div className="pill-tabs">
               {[
                 { id: "all", label: "الكل" },
@@ -134,13 +131,14 @@ export function AuditPage({ lastCommandEvent, reconnectCount = 0 }) {
                   key={t.id}
                   type="button"
                   className={`pill-tab ${cmdStatusFilter === t.id ? "active" : ""}`}
+                  aria-pressed={cmdStatusFilter === t.id}
                   onClick={() => setCmdStatusFilter(t.id)}
                 >
                   {t.label}
                 </button>
               ))}
             </div>
-          </div>
+          </PageToolbar>
         )}
 
         {commands.length === 0 ? (
@@ -164,12 +162,12 @@ export function AuditPage({ lastCommandEvent, reconnectCount = 0 }) {
               <tbody>
                 {filteredCommands.map((c) => (
                   <tr key={c.command_id}>
-                    <td className="mono">{c.command_id}</td>
-                    <td className="mono">{c.device_id}</td>
-                    <td className="mono">{c.action}</td>
+                    <td className="mono" dir="ltr">{c.command_id}</td>
+                    <td className="mono" dir="ltr">{c.device_id}</td>
+                    <td className="mono" dir="ltr">{c.action}</td>
                     <td><StatusBadge status={c.status} /></td>
-                    <td className="mono" style={{ fontSize: 11.5 }}>{formatDateTime(c.sent_at)}</td>
-                    <td className="mono" style={{ fontSize: 11.5 }}>{c.acked_at ? formatDateTime(c.acked_at) : "—"}</td>
+                    <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{formatDateTime(c.sent_at)}</td>
+                    <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{c.acked_at ? formatDateTime(c.acked_at) : "—"}</td>
                     <td style={{ color: "var(--danger)", fontSize: 12 }}>{c.error_message || "—"}</td>
                   </tr>
                 ))}
@@ -220,14 +218,14 @@ export function AuditPage({ lastCommandEvent, reconnectCount = 0 }) {
               <tbody>
                 {filteredAudits.map((a) => (
                   <tr key={a.id}>
-                    <td className="mono" style={{ fontSize: 11.5 }}>{formatDateTime(a.created_at)}</td>
+                    <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{formatDateTime(a.created_at)}</td>
                     <td><strong>{a.actor}</strong></td>
-                    <td className="mono">{a.action}</td>
-                    <td className="mono">{a.target_type}:{a.target_id}</td>
-                    <td className="mono" style={{ fontSize: 11.5 }} title={a.details_json}>
+                    <td className="mono" dir="ltr">{a.action}</td>
+                    <td className="mono" dir="ltr">{a.target_type}:{a.target_id}</td>
+                    <td className="mono" dir="ltr" style={{ fontSize: 11.5 }} title={a.details_json}>
                       {formatDetails(a.details_json)}
                     </td>
-                    <td className="mono">{a.ip_address || "—"}</td>
+                    <td className="mono" dir="ltr">{a.ip_address || "—"}</td>
                   </tr>
                 ))}
               </tbody>

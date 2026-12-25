@@ -95,6 +95,13 @@ export function installDomShim() {
         if (target === this) return true;
         return this.children.some((c) => c === target || (typeof c.contains === "function" && c.contains(target)));
       },
+      focus() {
+        doc.activeElement = this;
+      },
+      querySelectorAll(selector) {
+        const tag = String(selector || "").toUpperCase();
+        return findAllNodes(this, (n) => n.tagName === tag);
+      },
       getBoundingClientRect() {
         return { left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360 };
       },

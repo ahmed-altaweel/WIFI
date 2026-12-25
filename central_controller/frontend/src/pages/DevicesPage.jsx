@@ -18,6 +18,7 @@ import { AlertBanner } from "../components/AlertBanner";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
+import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { copyToClipboard, formatDateTime, formatRelativeTime } from "../utils/formatters";
@@ -226,16 +227,12 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
         <AlertBanner notice={notice} onClose={clearNotice} style={{ marginBottom: 12 }} />
 
         {devices.length > 0 && (
-          <div className="filter-bar">
-            <div className="search-box">
-              <Search size={14} className="search-box-icon" />
-              <input
-                className="input"
-                placeholder="بحث بمعرف الجهاز، المضيف، IP، أو النظام..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
+          <PageToolbar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="بحث بمعرف الجهاز، المضيف، IP، أو النظام..."
+            searchLabel="البحث في أجهزة الاستقبال"
+          >
             <div className="pill-tabs">
               {[
                 { id: "all", label: `الكل (${counts.all})` },
@@ -248,13 +245,14 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                   key={f.id}
                   type="button"
                   className={`pill-tab ${statusFilter === f.id ? "active" : ""}`}
+                  aria-pressed={statusFilter === f.id}
                   onClick={() => setStatusFilter(f.id)}
                 >
                   {f.label}
                 </button>
               ))}
             </div>
-          </div>
+          </PageToolbar>
         )}
 
         {devices.length === 0 ? (
@@ -316,7 +314,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                   <tr key={d.device_id} style={!d.online ? { opacity: 0.76 } : undefined}>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <strong className="mono">{d.device_id}</strong>
+                        <strong className="mono" dir="ltr">{d.device_id}</strong>
                         {!d.enabled && <span className="badge badge-warning">معطّل</span>}
                       </div>
                       {d.last_error && (
@@ -327,7 +325,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                     </td>
                     <td>
                       <div style={{ fontWeight: 500 }}>{d.hostname || "—"}</div>
-                      <div className="mono" style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+                      <div className="mono" dir="ltr" style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
                         {d.ip_address || "—"}
                       </div>
                     </td>
@@ -335,17 +333,17 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                       <div style={{ fontSize: 12.5 }}>{d.os_info || "—"}</div>
                       <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                         {d.adapter_info || "لا يوجد محول"}{" "}
-                        {d.mac_address ? <span className="mono">({d.mac_address})</span> : ""}
+                        {d.mac_address ? <span className="mono" dir="ltr">({d.mac_address})</span> : ""}
                       </div>
                     </td>
-                    <td className="mono">{d.agent_version || "—"}</td>
+                    <td className="mono" dir="ltr">{d.agent_version || "—"}</td>
                     <td>
                       <StatusBadge status={d.online ? d.status : "Disconnected"} />
                     </td>
                     <td>
                       <StatusBadge status={d.recording_status} />
                       {d.online && d.recording_status === "Recording" && (
-                        <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
+                        <div className="mono" dir="ltr" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
                           {d.metrics?.measurement_count ?? 0} عينة
                           {d.metrics?.last_rssi_dbm != null ? ` • ${d.metrics.last_rssi_dbm} dBm` : ""}
                         </div>
@@ -355,7 +353,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                       {d.last_heartbeat ? (
                         <div title={formatDateTime(d.last_heartbeat)}>
                           <div>{formatRelativeTime(d.last_heartbeat)}</div>
-                          <div className="mono" style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                          <div className="mono" dir="ltr" style={{ color: "var(--text-muted)", fontSize: 11 }}>
                             {formatDateTime(d.last_heartbeat)}
                           </div>
                         </div>
@@ -363,7 +361,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                         <span style={{ color: "var(--text-muted)" }}>لم يرسل</span>
                       )}
                     </td>
-                    <td className="mono" style={{ fontSize: 11.5 }}>
+                    <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                       {d.last_scan_at ? formatDateTime(d.last_scan_at) : "لم يمسح"}
                     </td>
                     <td>
@@ -372,6 +370,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                           type="button"
                           className="btn btn-sm"
                           title="عرض تفاصيل الجهاز"
+                          aria-label={`عرض تفاصيل ${d.device_id}`}
                           onClick={() => setSelectedDeviceId(d.device_id)}
                         >
                           <Eye size={13} />
@@ -380,6 +379,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                           type="button"
                           className="btn btn-sm"
                           title="تحديث معلومات الجهاز"
+                          aria-label={`تحديث معلومات ${d.device_id}`}
                           disabled={!d.online || busyId === d.device_id}
                           onClick={() => handleAction(d.device_id, "refresh")}
                         >
@@ -389,6 +389,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                           type="button"
                           className="btn btn-sm"
                           title="طلب مسح شبكات Wi-Fi"
+                          aria-label={`طلب مسح شبكات ${d.device_id}`}
                           disabled={!d.online || busyId === d.device_id}
                           onClick={() => handleAction(d.device_id, "scan")}
                         >
@@ -398,6 +399,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                           type="button"
                           className="btn btn-sm"
                           title="عرض الشبكات المرئية"
+                          aria-label={`عرض شبكات ${d.device_id}`}
                           onClick={() => onOpenNetworks(d.device_id)}
                         >
                           <Wifi size={13} />
@@ -406,6 +408,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                           type="button"
                           className="btn btn-sm"
                           title={d.enabled ? "تعطيل المشاركة في الجلسات" : "تفعيل المشاركة في الجلسات"}
+                          aria-label={d.enabled ? `تعطيل ${d.device_id}` : `تفعيل ${d.device_id}`}
                           disabled={busyId === d.device_id}
                           onClick={() => handleToggleEnabled(d)}
                         >
@@ -415,6 +418,7 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                           type="button"
                           className="btn btn-sm btn-danger"
                           title="إلغاء تسجيل الجهاز"
+                          aria-label={`إلغاء تسجيل ${d.device_id}`}
                           disabled={busyId === d.device_id}
                           onClick={() => setConfirmUnregisterId(d.device_id)}
                         >

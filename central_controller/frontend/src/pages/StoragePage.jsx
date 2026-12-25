@@ -3,6 +3,7 @@ import { ArrowUp, Download, FileText, Folder, HardDrive, RefreshCw, Save, Search
 import { apiRequest, downloadAuthorizedFile } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
 import { EmptyState } from "../components/EmptyState";
+import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { formatBytes, formatDateTime } from "../utils/formatters";
@@ -181,16 +182,12 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, 
         </div>
 
         {uploads.length > 0 && (
-          <div className="filter-bar">
-            <div className="search-box">
-              <Search size={14} className="search-box-icon" />
-              <input
-                className="input"
-                placeholder="بحث باسم الملف، الجلسة، أو الجهاز..."
-                value={uploadSearch}
-                onChange={(e) => setUploadSearch(e.target.value)}
-              />
-            </div>
+          <PageToolbar
+            search={uploadSearch}
+            onSearchChange={setUploadSearch}
+            searchPlaceholder="بحث باسم الملف، الجلسة، أو الجهاز..."
+            searchLabel="البحث في الملفات المرفوعة"
+          >
             <div className="pill-tabs">
               {[
                 { id: "all", label: "الكل" },
@@ -202,13 +199,14 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, 
                   key={tab.id}
                   type="button"
                   className={`pill-tab ${uploadStatusFilter === tab.id ? "active" : ""}`}
+                  aria-pressed={uploadStatusFilter === tab.id}
                   onClick={() => setUploadStatusFilter(tab.id)}
                 >
                   {tab.label}
                 </button>
               ))}
             </div>
-          </div>
+          </PageToolbar>
         )}
 
         {uploads.length === 0 ? (
@@ -242,19 +240,19 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, 
                     u.status === "Completed" ? "success" : u.status === "Failed" ? "danger" : "";
                   return (
                     <tr key={u.upload_id}>
-                      <td className="mono">{u.filename}</td>
-                      <td className="mono">{u.session_id}</td>
-                      <td className="mono">{u.device_id}</td>
-                      <td className="mono">{u.format}</td>
+                      <td className="mono" dir="ltr">{u.filename}</td>
+                      <td className="mono" dir="ltr">{u.session_id}</td>
+                      <td className="mono" dir="ltr">{u.device_id}</td>
+                      <td className="mono" dir="ltr">{u.format}</td>
                       <td style={{ minWidth: 165 }}>
-                        <div className="mono" style={{ fontSize: 11.5, marginBottom: 4 }}>
+                        <div className="mono" dir="ltr" style={{ fontSize: 11.5, marginBottom: 4 }}>
                           {pct}% ({formatBytes(u.uploaded_bytes)} / {formatBytes(u.total_bytes)})
                         </div>
                         <div className="progress-track">
                           <div className={`progress-fill ${fillCls}`} style={{ width: `${pct}%` }} />
                         </div>
                       </td>
-                      <td className="mono" title={u.actual_checksum || u.expected_checksum}>
+                      <td className="mono" dir="ltr" title={u.actual_checksum || u.expected_checksum}>
                         {(u.actual_checksum || u.expected_checksum).slice(0, 12)}...
                       </td>
                       <td>

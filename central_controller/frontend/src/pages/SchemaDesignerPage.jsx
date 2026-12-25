@@ -16,6 +16,7 @@ import { apiRequest } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { Modal } from "../components/Modal";
+import { SelectableCard } from "../components/SelectableCard";
 import { useNotice } from "../hooks/useNotice";
 import { copyToClipboard, formatDateTime } from "../utils/formatters";
 
@@ -334,9 +335,9 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {schemas.map((s) => (
-              <button
+              <SelectableCard
                 key={s.schema_id}
-                type="button"
+                active={!isNew && s.schema_id === selectedId}
                 onClick={() => {
                   if (!isNew && s.schema_id === selectedId) return;
                   if (isDirty) {
@@ -347,24 +348,14 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
                   setIsNew(false);
                   setSelectedId(s.schema_id);
                 }}
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 8,
-                  border: `1px solid ${!isNew && s.schema_id === selectedId ? "var(--accent)" : "var(--border-color)"}`,
-                  background: !isNew && s.schema_id === selectedId ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                  cursor: "pointer",
-                  textAlign: "start",
-                  width: "100%",
-                  color: "var(--text-primary)",
-                }}
               >
                 <div style={{ fontWeight: 600, fontSize: 13 }}>{s.name}</div>
                 <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 3 }}>
-                  <span className="mono">v{s.version}</span> • {s.fields.length} حقل •{" "}
-                  <span className="mono">{s.output_formats.join("/")}</span>
+                  <span className="mono" dir="ltr">v{s.version}</span> • {s.fields.length} حقل •{" "}
+                  <span className="mono" dir="ltr">{s.output_formats.join("/")}</span>
                   {s.is_system_default && " • افتراضي"}
                 </div>
-              </button>
+              </SelectableCard>
             ))}
           </div>
         </div>

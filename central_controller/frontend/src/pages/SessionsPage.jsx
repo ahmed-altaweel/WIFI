@@ -17,6 +17,8 @@ import { AlertBanner } from "../components/AlertBanner";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
+import { PageToolbar } from "../components/PageToolbar";
+import { SelectableCard } from "../components/SelectableCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { formatDateTime, formatTime, toLocalDateTimeInput } from "../utils/formatters";
@@ -574,15 +576,12 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
           </div>
 
           {sessions.length > 0 && (
-            <div className="search-box" style={{ maxWidth: "none", marginBottom: 10 }}>
-              <Search size={14} className="search-box-icon" />
-              <input
-                className="input"
-                placeholder="بحث عن جلسة..."
-                value={sessionSearch}
-                onChange={(e) => setSessionSearch(e.target.value)}
-              />
-            </div>
+            <PageToolbar
+              search={sessionSearch}
+              onSearchChange={setSessionSearch}
+              searchPlaceholder="بحث عن جلسة..."
+              searchLabel="البحث في جلسات التسجيل"
+            />
           )}
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 540, overflowY: "auto" }}>
@@ -597,33 +596,23 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
               <EmptyState compact icon={Search} title="لا توجد جلسات مطابقة" />
             ) : (
               filteredSessions.map((s) => (
-                <button
+                <SelectableCard
                   key={s.session_id}
-                  type="button"
+                  active={s.session_id === selectedSessionId}
                   onClick={() => {
                     clearNotice();
                     setSelectedSessionId(s.session_id);
-                  }}
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 8,
-                    border: `1px solid ${s.session_id === selectedSessionId ? "var(--accent)" : "var(--border-color)"}`,
-                    background: s.session_id === selectedSessionId ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                    cursor: "pointer",
-                    textAlign: "start",
-                    width: "100%",
-                    color: "var(--text-primary)",
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                     <strong style={{ fontSize: 13.5 }}>{s.name}</strong>
                     <StatusBadge status={s.status} />
                   </div>
-                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
-                    <span className="mono">{s.session_id}</span> • {s.selected_receivers.length} أجهزة •{" "}
-                    <span className="mono">v{s.schema_version}</span>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
+                    <span className="mono" dir="ltr">{s.session_id}</span> • {s.selected_receivers.length} أجهزة •{" "}
+                    <span className="mono" dir="ltr">v{s.schema_version}</span>
                   </div>
-                </button>
+                </SelectableCard>
               ))
             )}
           </div>
@@ -643,18 +632,18 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
             />
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div className="card-header" style={{ marginBottom: 0 }}>
+              <div className="card-header action-bar-sticky" style={{ marginBottom: 0 }}>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <h3 className="card-title">{currentSession.name}</h3>
                     <StatusBadge status={currentSession.status} />
                   </div>
                   <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 3 }}>
-                    <span className="mono">{currentSession.session_id}</span> • البنية:{" "}
-                    <span className="mono">
+                    <span className="mono" dir="ltr">{currentSession.session_id}</span> • البنية:{" "}
+                    <span className="mono" dir="ltr">
                       {currentSession.schema_id} (v{currentSession.schema_version})
                     </span>{" "}
-                    • الصيغ: <span className="mono">{currentSession.output_formats.join(", ")}</span>
+                    • الصيغ: <span className="mono" dir="ltr">{currentSession.output_formats.join(", ")}</span>
                   </div>
                   {currentSession.description && (
                     <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 4 }}>
@@ -883,14 +872,14 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                       <tbody>
                         {recordings.map((r) => (
                           <tr key={r.recording_id}>
-                            <td className="mono" style={{ fontSize: 11.5 }}>{r.recording_id}</td>
-                            <td className="mono">{r.device_id}</td>
+                            <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{r.recording_id}</td>
+                            <td className="mono" dir="ltr">{r.device_id}</td>
                             <td><StatusBadge status={r.status} /></td>
-                            <td className="mono">{r.measurement_count}</td>
-                            <td className="mono" style={{ fontSize: 11.5 }}>
+                            <td className="mono" dir="ltr">{r.measurement_count}</td>
+                            <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                               {r.started_at ? formatDateTime(r.started_at) : "—"}
                             </td>
-                            <td className="mono" style={{ fontSize: 11.5 }}>
+                            <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                               {r.stopped_at ? formatDateTime(r.stopped_at) : "—"}
                             </td>
                             <td style={{ color: "var(--danger)", fontSize: 11.5 }}>

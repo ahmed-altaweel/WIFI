@@ -21,7 +21,9 @@ import { apiRequest, downloadAuthorizedFile } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
+import { LoadingState } from "../components/LoadingState";
 import { Modal } from "../components/Modal";
+import { SelectableCard } from "../components/SelectableCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { ConfigConfigurator } from "../components/processing/ConfigConfigurator";
 import { DataTable } from "../components/processing/DataTable";
@@ -626,9 +628,9 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
       <AlertBanner notice={notice} onClose={clearNotice} />
 
       {/* Top Navigation & Launch Bar */}
-      <div className="card" style={{ padding: "12px 16px" }}>
+      <div className="card action-bar-sticky">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="row-actions">
             <button type="button" className={`btn ${subTab === "setup" ? "btn-primary" : ""}`} onClick={() => setSubTab("setup")}>
               <Sliders size={14} /> 1. اختيار التجربة والإعدادات
             </button>
@@ -636,7 +638,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               <Activity size={14} /> 2. التنفيذ واستكشاف النتائج ({runs.length})
             </button>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="row-actions">
             <button type="button" className="btn btn-sm" onClick={loadBootstrap} disabled={loadingAll}>
               <RefreshCw size={13} className={loadingAll ? "spin" : ""} /> تحديث الملفات والتشغيلات
             </button>
@@ -746,7 +748,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
             )}
 
             {loadingAll ? (
-              <div className="field-hint">جاري مسح مجلد التخزين واكتشاف ملفات التجارب...</div>
+              <LoadingState label="جاري مسح مجلد التخزين واكتشاف ملفات التجارب..." />
             ) : displayedExperiments.length === 0 ? (
               <EmptyState
                 icon={dataSourceMode === "upload" ? Upload : FolderOpen}
@@ -771,37 +773,25 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                           gap: 6,
                         }}
                       >
-                        <button
-                          type="button"
+                        <SelectableCard
+                          active={active}
                           onClick={() => handleSelectExperiment(exp.experiment_id)}
-                          style={{
-                            flex: 1,
-                            textAlign: "start",
-                            padding: 12,
-                            borderRadius: 9,
-                            border: `1.5px solid ${active ? "var(--accent)" : "var(--border-color)"}`,
-                            background: active ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                            color: "var(--text-primary)",
-                            cursor: "pointer",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 4,
-                          }}
+                          style={{ flex: 1 }}
                         >
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                             <strong style={{ fontSize: 13.5 }}>{exp.name}</strong>
-                            <span className="badge badge-neutral mono">{exp.non_empty_file_count}/{exp.file_count} ملف</span>
+                            <span className="badge badge-neutral mono" dir="ltr">{exp.non_empty_file_count}/{exp.file_count} ملف</span>
                           </div>
-                          <div className="mono field-hint" style={{ fontSize: 11 }}>{exp.experiment_id}</div>
+                          <div className="mono field-hint" dir="ltr" style={{ fontSize: 11 }}>{exp.experiment_id}</div>
                           <div className="field-hint" style={{ fontSize: 11.5 }}>
-                            صفوف: <strong className="mono">{exp.total_rows}</strong> · أجهزة: <span className="mono">{exp.canonical_receivers.join(", ") || "—"}</span>
+                            صفوف: <strong className="mono" dir="ltr">{exp.total_rows}</strong> · أجهزة: <span className="mono" dir="ltr">{exp.canonical_receivers.join(", ") || "—"}</span>
                           </div>
                           {exp.time_min_local && (
-                            <div className="mono field-hint" style={{ fontSize: 11 }}>
+                            <div className="mono field-hint" dir="ltr" style={{ fontSize: 11 }}>
                               {exp.time_min_local} → {exp.time_max_local}
                             </div>
                           )}
-                        </button>
+                        </SelectableCard>
                         {exp.source_type === "uploaded" && (
                           <button
                             type="button"
@@ -899,34 +889,23 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               {pipelines.map((p) => {
                 const active = p.pipeline_id === selectedPipelineId;
                 return (
-                  <button
+                  <SelectableCard
                     key={p.pipeline_id}
-                    type="button"
+                    size="lg"
+                    active={active}
                     onClick={() => {
                       setSelectedPipelineId(p.pipeline_id);
                       setSelectedConfigId("");
                       setValidationResult(null);
-                    }}
-                    style={{
-                      textAlign: "start",
-                      padding: 16,
-                      borderRadius: 10,
-                      border: `2px solid ${active ? "var(--accent)" : "var(--border-color)"}`,
-                      background: active ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                      color: "var(--text-primary)",
-                      cursor: "pointer",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <strong style={{ fontSize: 14.5 }}>{p.name}</strong>
                       <span className={`badge ${active ? "badge-info" : "badge-neutral"}`}>{p.stages.length} مراحل</span>
                     </div>
-                    <div className="mono field-hint">{p.notebook_source}</div>
+                    <div className="mono field-hint" dir="ltr">{p.notebook_source}</div>
                     <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>{p.description}</div>
-                  </button>
+                  </SelectableCard>
                 );
               })}
             </div>
@@ -1059,35 +1038,23 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                 {runs.map((r) => {
                   const active = r.run_id === selectedRunId;
                   return (
-                    <button
+                    <SelectableCard
                       key={r.run_id}
-                      type="button"
+                      active={active}
                       onClick={() => setSelectedRunId(r.run_id)}
-                      style={{
-                        textAlign: "start",
-                        padding: 10,
-                        borderRadius: 8,
-                        border: `1.5px solid ${active ? "var(--accent)" : "var(--border-color)"}`,
-                        background: active ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                        color: "var(--text-primary)",
-                        cursor: "pointer",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 4,
-                      }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                        <span className="mono" style={{ fontSize: 12, fontWeight: 700 }}>{r.run_id}</span>
+                        <span className="mono" dir="ltr" style={{ fontSize: 12, fontWeight: 700 }}>{r.run_id}</span>
                         <StatusBadge status={r.status} />
                       </div>
                       <div style={{ fontSize: 12.5, fontWeight: 600 }}>{r.experiment_label || r.experiment_id}</div>
-                      <div className="field-hint mono" style={{ fontSize: 11 }}>
+                      <div className="field-hint mono" dir="ltr" style={{ fontSize: 11 }}>
                         {r.pipeline_id === "pipeline_a_v5" ? "Pipeline A · V5" : "Pipeline B · Comprehensive"}
                       </div>
-                      <div className="field-hint" style={{ fontSize: 11 }}>
+                      <div className="field-hint mono" dir="ltr" style={{ fontSize: 11 }}>
                         {formatDateTime(r.created_at)} {r.duration_seconds ? `· ${r.duration_seconds.toFixed(1)}s` : ""}
                       </div>
-                    </button>
+                    </SelectableCard>
                   );
                 })}
               </div>
@@ -1213,7 +1180,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                     </div>
 
                     {loadingStage ? (
-                      <div className="field-hint">جاري تحميل نتائج المرحلة...</div>
+                      <LoadingState label="جاري تحميل نتائج المرحلة..." />
                     ) : runDetail.pipeline_id === "pipeline_a_v5" ? (
                       <PipelineAResults run={runDetail} activeStageId={activeStageId} stageData={stageResult} />
                     ) : (

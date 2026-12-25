@@ -14,6 +14,16 @@ export function Modal({
   const titleId = useId();
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const backdropMouseDownRef = useRef(false);
+  const panelRef = useRef(null);
+  const previousFocusRef = useRef(null);
+
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement;
+    panelRef.current?.focus?.();
+    return () => {
+      previousFocusRef.current?.focus?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!dirty) setConfirmingDiscard(false);
@@ -56,6 +66,8 @@ export function Modal({
   return (
     <div className="modal-backdrop" onMouseDown={handleBackdropMouseDown} onClick={handleBackdropClick}>
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className="modal-panel"
         role="dialog"
         aria-modal="true"

@@ -17,13 +17,14 @@ export function AlertBanner({ notice, type, onClose, style, children }) {
 
   return (
     <div
-      className={`alert alert-${resolvedType}`}
-      style={{ justifyContent: "space-between", alignItems: "center", ...style }}
+      className={`alert alert-${resolvedType} alert-banner`}
+      style={style}
       role="alert"
+      aria-live={resolvedType === "danger" ? "assertive" : "polite"}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 9, flex: 1, minWidth: 0 }}>
-        <Icon size={16} style={{ flexShrink: 0 }} />
-        <div style={{ flex: 1, minWidth: 0, lineHeight: 1.55 }}>{content}</div>
+      <div className="alert-banner-content">
+        <Icon size={16} className="alert-banner-icon" aria-hidden="true" />
+        <div className="alert-banner-text">{content}</div>
       </div>
       {onClose && (
         <button

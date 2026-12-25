@@ -22,7 +22,7 @@ export function ConfirmModal({
       maxWidth="460px"
       footer={
         <>
-          <button type="button" className="btn" disabled={busy} onClick={onCancel}>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={onCancel}>
             {cancelLabel}
           </button>
           <button
@@ -36,24 +36,14 @@ export function ConfirmModal({
         </>
       }
     >
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+      <div className="confirm-body">
         <div
-          style={{
-            width: 38,
-            height: 38,
-            borderRadius: 10,
-            background: variant === "danger" ? "var(--danger-soft)" : "var(--warning-soft)",
-            color: variant === "danger" ? "var(--danger)" : "var(--warning)",
-            display: "grid",
-            placeItems: "center",
-            flexShrink: 0,
-          }}
+          className={`confirm-icon ${variant === "danger" ? "confirm-icon-danger" : "confirm-icon-warning"}`}
+          aria-hidden="true"
         >
           <AlertTriangle size={18} />
         </div>
-        <div style={{ fontSize: 13.5, color: "var(--text-secondary)", lineHeight: 1.7 }}>
-          {message}
-        </div>
+        <div className="confirm-message">{message}</div>
       </div>
     </Modal>
   );

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { downloadAuthorizedFile, fetchAuthorizedBlobUrl } from "../../api/client";
+import { LoadingState } from "../LoadingState";
 
 export function AuthorizedMedia({ runId, relPath, title }) {
   const [blobUrl, setBlobUrl] = useState("");
@@ -68,10 +69,10 @@ export function AuthorizedMedia({ runId, relPath, title }) {
         <img
           src={blobUrl}
           alt={title || relPath}
-          style={{ width: "100%", height: "auto", borderRadius: 8, border: "1px solid var(--border-color)", background: "#fff" }}
+          style={{ width: "100%", height: "auto", borderRadius: 8, border: "1px solid var(--border-color)", background: "var(--bg-surface)" }}
         />
       ) : (
-        !error && <div className="field-hint">جاري تحميل الرسم...</div>
+        !error && <LoadingState compact label="جاري تحميل الرسم..." />
       )}
     </div>
   );

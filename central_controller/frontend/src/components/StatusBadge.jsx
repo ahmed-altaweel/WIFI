@@ -67,9 +67,9 @@ export function StatusBadge({ status }) {
   const label = STATUS_LABELS[status] || status || "غير معروف";
   const pulse = PULSING_STATUSES.has(status);
   return (
-    <span className={`badge ${cls}`}>
+    <span className={`badge ${cls}`} title={status ? `${label} (${status})` : label}>
       <span className={`status-dot ${pulse ? "pulse" : ""}`} aria-hidden="true" />
-      {label}
+      <span>{label}</span>
     </span>
   );
 }

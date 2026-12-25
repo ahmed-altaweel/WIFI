@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Eye, EyeOff, Moon, Radio, ShieldCheck, Sun } from "lucide-react";
 import { apiRequest, saveAuth } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
+import { LoadingState } from "../components/LoadingState";
 
 export function LoginPage({ onAuthenticated, theme, onToggleTheme }) {
   const [setupRequired, setSetupRequired] = useState(false);
@@ -75,9 +76,7 @@ export function LoginPage({ onAuthenticated, theme, onToggleTheme }) {
         </div>
 
         {loading ? (
-          <div style={{ color: "var(--text-muted)", padding: "12px 0" }}>
-            جاري التحقق من حالة الخادم...
-          </div>
+          <LoadingState compact label="جاري التحقق من حالة الخادم..." />
         ) : (
           <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             {setupRequired && (

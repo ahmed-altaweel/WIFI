@@ -10,7 +10,7 @@ export function EmptyState({ icon: Icon, title, description, action, compact = f
       )}
       <div className="empty-state-title">{title}</div>
       {description && <div className="empty-state-desc">{description}</div>}
-      {action && <div style={{ marginTop: 6 }}>{action}</div>}
+      {action && <div className="empty-state-action">{action}</div>}
     </div>
   );
 }
