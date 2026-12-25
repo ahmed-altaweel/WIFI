@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,7 @@ class UploadManager:
         settings: Settings,
         storage_manager: StorageManager,
         ws_manager: WebSocketManager,
+        progress_broadcast_interval_seconds: float = 0.75,
     ):
         self.db_manager = db_manager
         self.settings = settings
@@ -37,6 +39,9 @@ class UploadManager:
         self.repo = UploadRepository()
         self.session_repo = SessionRepository()
         self._dest_lock = threading.Lock()
+        self._progress_lock = threading.Lock()
+        self._progress_broadcast_interval = float(progress_broadcast_interval_seconds)
+        self._last_progress_broadcast: dict[str, float] = {}
 
     @staticmethod
     def _to_response(row: UploadORM) -> UploadResponse:
@@ -141,6 +146,8 @@ class UploadManager:
             self.repo.create(db, row)
             resp = self._to_response(row)
 
+        with self._progress_lock:
+            self._last_progress_broadcast[upload_id] = time.monotonic()
         await self.ws_manager.broadcast("upload_updated", resp.model_dump(mode="json"))
         return UploadInitResponse(upload_id=upload_id, already_completed=False, uploaded_bytes=0)
 
@@ -168,7 +175,15 @@ class UploadManager:
             db.flush()
             resp = self._to_response(row)
 
-        await self.ws_manager.broadcast("upload_updated", resp.model_dump(mode="json"))
+        now = time.monotonic()
+        should_broadcast = resp.status != "Uploading" or resp.uploaded_bytes >= resp.total_bytes
+        with self._progress_lock:
+            last_ts = self._last_progress_broadcast.get(upload_id, 0.0)
+            if should_broadcast or (now - last_ts) >= self._progress_broadcast_interval:
+                self._last_progress_broadcast[upload_id] = now
+                should_broadcast = True
+        if should_broadcast:
+            await self.ws_manager.broadcast("upload_updated", resp.model_dump(mode="json"))
         return resp
 
     async def complete_upload(self, device_id: str, upload_id: str) -> UploadResponse:
@@ -241,6 +256,8 @@ class UploadManager:
                     resp = self._to_response(row)
 
         if failure_error is not None:
+            with self._progress_lock:
+                self._last_progress_broadcast.pop(upload_id, None)
             if remove_part_path is not None:
                 remove_part_path.unlink(missing_ok=True)
             if failure_resp is not None:
@@ -253,6 +270,8 @@ class UploadManager:
                 )
             raise ValueError(failure_error)
 
+        with self._progress_lock:
+            self._last_progress_broadcast.pop(upload_id, None)
         await self.ws_manager.broadcast("upload_updated", resp.model_dump(mode="json"))
         await self.ws_manager.emit_activity(
             "file_uploaded",

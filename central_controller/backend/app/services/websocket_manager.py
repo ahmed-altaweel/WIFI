@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import deque
 from datetime import datetime, timezone
@@ -15,9 +16,10 @@ logger = logging.getLogger("vtw.controller.ws")
 class WebSocketManager:
     """Broadcasts live telemetry, command states, and activity logs to authenticated web clients."""
 
-    def __init__(self, max_activity_history: int = 200):
+    def __init__(self, max_activity_history: int = 200, send_timeout_seconds: float = 1.5):
         self._connections: Set[WebSocket] = set()
         self._activity_log: Deque[Dict[str, Any]] = deque(maxlen=max_activity_history)
+        self._send_timeout_seconds = float(send_timeout_seconds)
 
     async def connect(self, websocket: WebSocket, *, already_accepted: bool = False) -> None:
         if not already_accepted:
@@ -52,14 +54,14 @@ class WebSocketManager:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "data": data,
         }
-        dead: List[WebSocket] = []
-        for ws in list(self._connections):
-            try:
-                await ws.send_json(message)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._connections.discard(ws)
+        conns = list(self._connections)
+        results = await asyncio.gather(
+            *(asyncio.wait_for(ws.send_json(message), timeout=self._send_timeout_seconds) for ws in conns),
+            return_exceptions=True,
+        )
+        for ws, outcome in zip(conns, results):
+            if isinstance(outcome, Exception):
+                self._connections.discard(ws)
 
     async def emit_activity(
         self,

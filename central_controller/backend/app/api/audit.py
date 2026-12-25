@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import and_, func, or_, select
 
 from app.api.deps import get_container, get_current_admin
+from app.database.models_orm import CommandORM, DeviceORM, RecordingSessionORM, UploadORM
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
@@ -12,26 +14,56 @@ router = APIRouter(prefix="/api", tags=["dashboard"])
 @router.get("/dashboard/summary")
 def dashboard_summary(request: Request, _admin: str = Depends(get_current_admin)):
     c = get_container(request)
-    devices = c.device_manager.list_devices()
-    sessions = c.session_manager.list_sessions()
-    uploads = c.upload_manager.list_uploads()
-    commands = c.comm_manager.list_commands(limit=200)
+    with c.db_manager.session() as db:
+        total_devices = int(db.scalar(select(func.count(DeviceORM.device_id))) or 0)
+        online_devices = int(
+            db.scalar(select(func.count(DeviceORM.device_id)).where(DeviceORM.online.is_(True))) or 0
+        )
+        recording_devices = int(
+            db.scalar(
+                select(func.count(DeviceORM.device_id)).where(
+                    and_(
+                        DeviceORM.online.is_(True),
+                        or_(DeviceORM.recording_status == "Recording", DeviceORM.status == "Recording"),
+                    )
+                )
+            )
+            or 0
+        )
+        error_devices = int(
+            db.scalar(select(func.count(DeviceORM.device_id)).where(DeviceORM.status == "Error")) or 0
+        )
 
-    total_devices = len(devices)
-    online_devices = sum(1 for d in devices if d.online)
+        active_sessions = int(
+            db.scalar(
+                select(func.count(RecordingSessionORM.session_id)).where(
+                    RecordingSessionORM.status.in_(("Recording", "Configuring", "Scheduled"))
+                )
+            )
+            or 0
+        )
+        pending_uploads = int(
+            db.scalar(
+                select(func.count(UploadORM.upload_id)).where(UploadORM.status.in_(("Pending", "Uploading")))
+            )
+            or 0
+        )
+        completed_uploads = int(
+            db.scalar(select(func.count(UploadORM.upload_id)).where(UploadORM.status == "Completed")) or 0
+        )
+        failed_uploads = int(
+            db.scalar(select(func.count(UploadORM.upload_id)).where(UploadORM.status == "Failed")) or 0
+        )
+        failed_commands = int(
+            db.scalar(
+                select(func.count(CommandORM.command_id)).where(CommandORM.status.in_(("failed", "timed_out")))
+            )
+            or 0
+        )
+
     offline_devices = total_devices - online_devices
-    recording_devices = sum(
-        1 for d in devices if d.online and (d.recording_status == "Recording" or d.status == "Recording")
-    )
     total_networks = c.network_manager.count_discovered_networks()
-    active_sessions = sum(1 for s in sessions if s.status in ("Recording", "Configuring", "Scheduled"))
-    pending_uploads = sum(1 for u in uploads if u.status in ("Pending", "Uploading"))
-    completed_uploads = sum(1 for u in uploads if u.status == "Completed")
-    failed_operations = (
-        sum(1 for u in uploads if u.status == "Failed")
-        + sum(1 for cmd in commands if cmd.status in ("failed", "timed_out"))
-        + sum(1 for d in devices if d.status == "Error")
-    )
+    failed_operations = failed_uploads + failed_commands + error_devices
 
     return {
         "total_devices": total_devices,

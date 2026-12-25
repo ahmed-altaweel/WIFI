@@ -19,6 +19,7 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, 
   const [savingRoot, setSavingRoot] = useState(false);
   const [loadingUploads, setLoadingUploads] = useState(false);
   const [loadingBrowse, setLoadingBrowse] = useState(false);
+  const lastCompletedBrowseRef = useRef("");
   const { notice, clearNotice, showError, showSuccess } = useNotice();
 
   useEffect(() => {
@@ -74,9 +75,23 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, 
   }, [reconnectCount, loadUploads, browse, subdir]);
 
   useEffect(() => {
-    if (liveUploadEvent) {
+    if (!liveUploadEvent) return;
+    const { _ts, ...patch } = liveUploadEvent;
+    if (patch.upload_id) {
+      setUploads((prev) => {
+        const idx = prev.findIndex((u) => u.upload_id === patch.upload_id);
+        if (idx === -1) return [patch, ...prev];
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...patch };
+        return next;
+      });
+    } else {
       loadUploads({ preserveNotice: true });
-      if (liveUploadEvent.status === "Completed") {
+    }
+    if (patch.status === "Completed") {
+      const doneKey = `${patch.upload_id || ""}::${_ts || ""}`;
+      if (lastCompletedBrowseRef.current !== doneKey) {
+        lastCompletedBrowseRef.current = doneKey;
         browse(subdir, { preserveNotice: true });
       }
     }

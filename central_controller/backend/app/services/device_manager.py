@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -9,6 +11,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -132,6 +135,10 @@ class DeviceManager:
         self.repo = DeviceRepository()
         self.session_repo = SessionRepository()
         self.comm_manager: Any = None
+        self._token_cache_key = os.urandom(32)
+        self._token_cache_ttl = 30.0
+        self._token_cache_lock = threading.Lock()
+        self._token_cache: Dict[str, tuple[bytes, float]] = {}
         self._ensure_controller_mqtt_credentials()
 
     def set_comm_manager(self, comm_manager: Any) -> None:
@@ -366,6 +373,7 @@ class DeviceManager:
             else:
                 self.repo.create(db, device_id=device_id, token_hash=token_hash, mqtt_username=mqtt_username)
         self._sync_device_mqtt_credential(device_id, mqtt_username, token)
+        self.invalidate_token_cache(device_id)
 
         resolved_url, resolved_mqtt_host, warnings = self._resolve_advertised_endpoints(controller_url)
         for warning in warnings:
@@ -382,12 +390,45 @@ class DeviceManager:
             warnings=warnings,
         )
 
+    def invalidate_token_cache(self, device_id: Optional[str] = None) -> None:
+        with self._token_cache_lock:
+            if device_id is None:
+                self._token_cache.clear()
+            else:
+                self._token_cache.pop(device_id, None)
+
     def verify_device_token(self, device_id: str, token: str) -> bool:
+        probe = hmac.digest(
+            self._token_cache_key,
+            f"{device_id}\x00{token}".encode("utf-8"),
+            "sha256",
+        )
+        now = time.monotonic()
+        with self._token_cache_lock:
+            cached = self._token_cache.get(device_id)
+            if cached is not None:
+                cached_probe, expires_at = cached
+                if now < expires_at and hmac.compare_digest(cached_probe, probe):
+                    return True
+                if now >= expires_at:
+                    self._token_cache.pop(device_id, None)
+
         with self.db_manager.session() as db:
             dev = self.repo.get(db, device_id)
             if not dev:
                 return False
-            return verify_password(token, dev.token_hash)
+            valid = verify_password(token, dev.token_hash)
+
+        if valid:
+            with self._token_cache_lock:
+                if len(self._token_cache) >= 1024:
+                    expired_keys = [k for k, (_, exp) in self._token_cache.items() if exp <= now]
+                    for k in expired_keys:
+                        self._token_cache.pop(k, None)
+                    while len(self._token_cache) >= 1024:
+                        self._token_cache.pop(next(iter(self._token_cache)))
+                self._token_cache[device_id] = (probe, now + self._token_cache_ttl)
+        return valid
 
     async def handle_registration(self, device_id: str, payload: Dict[str, Any]) -> Optional[DeviceResponse]:
         with self.db_manager.session() as db:
@@ -714,6 +755,7 @@ class DeviceManager:
                 return False
             mqtt_username = dev.mqtt_username
             self.repo.delete(db, device_id)
+        self.invalidate_token_cache(device_id)
         if mqtt_username:
             self._remove_device_mqtt_credential(mqtt_username)
         await self.ws_manager.broadcast("device_removed", {"device_id": device_id})
