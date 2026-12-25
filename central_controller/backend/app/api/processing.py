@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_container, get_current_admin
+from app.services.signal_preview import get_experiment_signal_preview
 
 router = APIRouter(prefix="/api/processing", tags=["processing"])
 
@@ -64,6 +65,35 @@ def preview_experiment(
         return get_container(request).processing_manager.get_experiment_preview(experiment_id, tz=tz, limit=limit)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/experiments/{experiment_id}/signal-preview")
+async def preview_experiment_signal(
+    experiment_id: str,
+    request: Request,
+    tz: str = Query(default="Etc/GMT-3"),
+    max_points: int = Query(default=240, ge=20, le=600),
+    file_path: Optional[List[str]] = Query(default=None),
+    _admin: str = Depends(get_current_admin),
+):
+    container = get_container(request)
+    try:
+        return await asyncio.to_thread(
+            get_experiment_signal_preview,
+            container.db_manager,
+            container.settings,
+            container.storage_manager,
+            experiment_id,
+            tz=tz,
+            max_points=max_points,
+            file_paths=file_path,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get("/experiments/{experiment_id}/quality-check")
