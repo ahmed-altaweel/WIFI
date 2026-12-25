@@ -1,14 +1,19 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, ChevronLeft, ChevronRight, Columns, Pause, Play, RotateCcw } from "lucide-react";
 import { apiRequest } from "../../api/client";
 import { translateBackendMessage, translateFactKey, translateMethodName, translateStageName } from "../../utils/arTranslator";
-import { AlertBanner } from "../AlertBanner";
-import { LoadingState } from "../LoadingState";
 import { AuthorizedMedia } from "./AuthorizedMedia";
 import { DataTable } from "./DataTable";
 import { HeatmapCanvas } from "./HeatmapCanvas";
 import { LineChartSvg, MatrixHeatmapSvg } from "./LineChartSvg";
 import { SonarCanvas } from "./SonarCanvas";
+import {
+  extractHighlightLinks,
+  SynchronizedHeatmapCard,
+  SynchronizedPlaybackControls,
+  useSettledPlayback,
+  useSynchronizedHeatmapPair,
+} from "./SynchronizedHeatmapCompare";
 
 export const PIPELINE_B_STAGE_GROUPS = [
   {
@@ -170,112 +175,6 @@ export function PipelineBStageSelector({ stages = [], activeStageId = "", onSele
   );
 }
 
-function extractHighlightLinks(winSources, linkNames = []) {
-  const out = [];
-  for (const s of winSources) {
-    const ids = Array.isArray(s.Links) ? s.Links : [];
-    for (const id of ids) {
-      const nm = linkNames[id];
-      if (!nm) continue;
-      const [rx, tx] = nm.split("-");
-      out.push({ rx, tx });
-    }
-  }
-  return out;
-}
-
-function SideBySideMethodCard({
-  label,
-  methodData,
-  activeIdx,
-  countsRows,
-  sourcesRows,
-  heatmap,
-  loading,
-  frameError,
-  stageError,
-}) {
-  const row = activeIdx < countsRows.length ? countsRows[activeIdx] : null;
-  const outOfBounds = countsRows.length > 0 && activeIdx >= countsRows.length;
-
-  const winSources = useMemo(() => {
-    if (!row) return [];
-    return sourcesRows.filter((s) => s.Start === row.Start);
-  }, [sourcesRows, row]);
-
-  const highlightLinks = useMemo(
-    () => extractHighlightLinks(winSources, methodData?.link_names || []),
-    [winSources, methodData?.link_names]
-  );
-
-  return (
-    <div className="section-block" style={{ minWidth: 0 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <h4 className="section-title">{translateMethodName(label)}</h4>
-          {methodData && (
-            <span className="badge badge-neutral mono" dir="ltr">
-              thr={Number(methodData.threshold || 0).toFixed(4)}
-            </span>
-          )}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          {row && (
-            <span className="badge badge-info mono" dir="ltr">
-              مصادر: {row.Sources ?? 0}
-            </span>
-          )}
-          {heatmap?.max_val !== undefined && heatmap?.max_val !== null && (
-            <span className="badge badge-neutral mono" dir="ltr">
-              max={Number(heatmap.max_val).toFixed(3)}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {stageError ? (
-        <AlertBanner type="warning">{stageError}</AlertBanner>
-      ) : !methodData ? (
-        <LoadingState compact label={`جاري تحميل بيانات ${label}...`} />
-      ) : outOfBounds ? (
-        <AlertBanner type="warning">
-          النافذة #{activeIdx + 1} غير متاحة لطريقة {label} (إجمالي النوافذ: {countsRows.length}).
-        </AlertBanner>
-      ) : (
-        <>
-          {frameError && <AlertBanner type="warning">{frameError}</AlertBanner>}
-          {loading && !heatmap && <LoadingState compact label="جاري تحميل الإطار..." />}
-          <HeatmapCanvas
-            roomLength={methodData.room?.length}
-            roomWidth={methodData.room?.width}
-            cellSize={methodData.room?.cell_size || 1}
-            devices={methodData.room?.devices || {}}
-            heatmap={heatmap?.values}
-            vmax={heatmap?.max_val}
-            showColorScale={true}
-            colorScaleLabel={`مقياس ${translateMethodName(label)}`}
-            sources={winSources}
-            highlightLinks={highlightLinks}
-            title={`${translateMethodName(label)} — ${String(row?.Start || "").slice(0, 19)}`}
-            height={360}
-          />
-          {winSources.length > 0 ? (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {winSources.map((s, idx) => (
-                <span key={idx} className="badge badge-neutral mono" dir="ltr">
-                  S{s.Rank ?? idx + 1}: ({Number(s.X).toFixed(2)}, {Number(s.Y).toFixed(2)}) · {Number(s.Score).toFixed(3)}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <div className="field-hint">لا توجد مصادر مكتشفة في هذه النافذة لطريقة {label}.</div>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
 function SideBySideComparisonViewer({ runId, initialMethodData = null }) {
   const [origStage, setOrigStage] = useState(() =>
     initialMethodData?.method === "Original" ? { status: "Completed", data: initialMethodData } : null
@@ -291,20 +190,9 @@ function SideBySideComparisonViewer({ runId, initialMethodData = null }) {
   const [playing, setPlaying] = useState(false);
   const [playDelayMs, setPlayDelayMs] = useState(500);
 
-  const [origHeatmap, setOrigHeatmap] = useState(null);
-  const [imprHeatmap, setImprHeatmap] = useState(null);
-  const [origFrameError, setOrigFrameError] = useState("");
-  const [imprFrameError, setImprFrameError] = useState("");
-  const [loadingPair, setLoadingPair] = useState(false);
-  const fetchSeqRef = useRef(0);
-
   useEffect(() => {
     setWinIdx(0);
     setPlaying(false);
-    setOrigHeatmap(null);
-    setImprHeatmap(null);
-    setOrigFrameError("");
-    setImprFrameError("");
   }, [runId]);
 
   useEffect(() => {
@@ -390,59 +278,38 @@ function SideBySideComparisonViewer({ runId, initialMethodData = null }) {
   const activeIdx = visibleIndices.includes(winIdx) ? winIdx : (visibleIndices[0] ?? 0);
   const primaryRow = origCounts[activeIdx] || imprCounts[activeIdx] || null;
 
-  useEffect(() => {
-    if (!runId || maxLen === 0) return;
-    const hasOrig = activeIdx < origCounts.length;
-    const hasImpr = activeIdx < imprCounts.length;
-    if (!hasOrig && !hasImpr) return;
+  const hasOrig = Boolean(runId && activeIdx < origCounts.length);
+  const hasImpr = Boolean(runId && activeIdx < imprCounts.length);
 
-    const reqSeq = ++fetchSeqRef.current;
-    const controller = new AbortController();
-    setLoadingPair(true);
-    setOrigFrameError("");
-    setImprFrameError("");
-    if (!hasOrig) setOrigHeatmap(null);
-    if (!hasImpr) setImprHeatmap(null);
+  const {
+    heatmapA: origHeatmap,
+    heatmapB: imprHeatmap,
+    errorA: origFrameError,
+    errorB: imprFrameError,
+    loadingPair,
+  } = useSynchronizedHeatmapPair({
+    activeIdx,
+    totalFrames: maxLen,
+    resetKey: runId,
+    sideA: {
+      enabled: hasOrig,
+      label: "Original",
+      url: runId ? `/api/processing/runs/${encodeURIComponent(runId)}/heatmap?method=Original&frame_index=${activeIdx}` : "",
+    },
+    sideB: {
+      enabled: hasImpr,
+      label: "Improved",
+      url: runId ? `/api/processing/runs/${encodeURIComponent(runId)}/heatmap?method=Improved&frame_index=${activeIdx}` : "",
+    },
+  });
 
-    const fetchSide = async (method, enabled, setMap, setErr) => {
-      if (!enabled) return;
-      try {
-        const res = await apiRequest(
-          `/api/processing/runs/${encodeURIComponent(runId)}/heatmap?method=${encodeURIComponent(method)}&frame_index=${activeIdx}`,
-          { signal: controller.signal }
-        );
-        if (controller.signal.aborted || fetchSeqRef.current !== reqSeq) return;
-        setMap(res);
-      } catch (err) {
-        if (controller.signal.aborted || err?.name === "AbortError" || fetchSeqRef.current !== reqSeq) return;
-        setMap(null);
-        setErr(err?.message || `تعذّر تحميل خريطة ${method} لهذه النافذة.`);
-      }
-    };
-
-    Promise.allSettled([
-      fetchSide("Original", hasOrig, setOrigHeatmap, setOrigFrameError),
-      fetchSide("Improved", hasImpr, setImprHeatmap, setImprFrameError),
-    ]).finally(() => {
-      if (!controller.signal.aborted && fetchSeqRef.current === reqSeq) {
-        setLoadingPair(false);
-      }
-    });
-
-    return () => controller.abort();
-  }, [runId, activeIdx, maxLen, origCounts.length, imprCounts.length]);
-
-  useEffect(() => {
-    if (!playing || loadingPair || visibleIndices.length <= 1) return;
-    const timer = setTimeout(() => {
-      setWinIdx((cur) => {
-        const pos = visibleIndices.indexOf(cur);
-        if (pos < 0 || pos >= visibleIndices.length - 1) return visibleIndices[0];
-        return visibleIndices[pos + 1];
-      });
-    }, playDelayMs);
-    return () => clearTimeout(timer);
-  }, [playing, loadingPair, visibleIndices, playDelayMs]);
+  useSettledPlayback({
+    playing,
+    loadingPair,
+    visibleIndices,
+    setWinIdx,
+    playDelayMs,
+  });
 
   return (
     <div className="section-block" style={{ gap: 14 }}>
@@ -464,120 +331,58 @@ function SideBySideComparisonViewer({ runId, initialMethodData = null }) {
         )}
       </div>
 
-      {maxLen > 0 && (
-        <>
-          <div className="viz-controls" style={{ justifyContent: "space-between" }}>
-            <div className="row-actions">
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={visibleIndices.length <= 1}
-                onClick={() => setPlaying((p) => !p)}
-              >
-                {playing ? <Pause size={13} /> : <Play size={13} />}
-                {playing ? "إيقاف التشغيل" : "تشغيل متزامن"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                title="العودة للنافذة الأولى"
-                aria-label="العودة للنافذة الأولى"
-                disabled={visibleIndices.length === 0}
-                onClick={() => {
-                  setPlaying(false);
-                  setWinIdx(visibleIndices[0] ?? 0);
-                }}
-              >
-                <RotateCcw size={13} />
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!visibleIndices.length || visibleIndices.indexOf(activeIdx) <= 0}
-                onClick={() => {
-                  setPlaying(false);
-                  const pos = visibleIndices.indexOf(activeIdx);
-                  if (pos > 0) setWinIdx(visibleIndices[pos - 1]);
-                }}
-              >
-                <ChevronRight size={13} /> السابقة
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!visibleIndices.length || visibleIndices.indexOf(activeIdx) >= visibleIndices.length - 1}
-                onClick={() => {
-                  setPlaying(false);
-                  const pos = visibleIndices.indexOf(activeIdx);
-                  if (pos >= 0 && pos < visibleIndices.length - 1) setWinIdx(visibleIndices[pos + 1]);
-                }}
-              >
-                التالية <ChevronLeft size={13} />
-              </button>
-            </div>
-
-            <div className="row-actions">
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={onlyWithSources}
-                  onChange={(e) => {
-                    setPlaying(false);
-                    setOnlyWithSources(e.target.checked);
-                  }}
-                />
-                <span>نوافذ بها مصادر فقط</span>
-              </label>
-              <select
-                className="select"
-                style={{ width: "auto", padding: "4px 8px", fontSize: 12 }}
-                aria-label="سرعة التشغيل المتزامن"
-                value={playDelayMs}
-                onChange={(e) => setPlayDelayMs(Number(e.target.value))}
-              >
-                <option value={900}>سرعة بطيئة</option>
-                <option value={500}>سرعة متوسطة</option>
-                <option value={280}>سرعة عالية</option>
-              </select>
-            </div>
-          </div>
-
-          {maxLen > 1 && (
-            <input
-              type="range"
-              aria-label="مؤشر النافذة الزمنية المتزامن"
-              min={0}
-              max={maxLen - 1}
-              value={activeIdx}
-              onChange={(e) => {
-                setPlaying(false);
-                setWinIdx(Number(e.target.value));
-              }}
-            />
-          )}
-        </>
-      )}
+      <SynchronizedPlaybackControls
+        visibleIndices={visibleIndices}
+        activeIdx={activeIdx}
+        maxLen={maxLen}
+        playing={playing}
+        playDelayMs={playDelayMs}
+        onTogglePlay={() => setPlaying((p) => !p)}
+        onReset={() => {
+          setPlaying(false);
+          setWinIdx(visibleIndices[0] ?? 0);
+        }}
+        onSelectIndex={(nextIdx) => {
+          setPlaying(false);
+          setWinIdx(nextIdx);
+        }}
+        onChangeSpeed={(ms) => setPlayDelayMs(ms)}
+        showFilterSources={true}
+        onlyWithSources={onlyWithSources}
+        onToggleOnlyWithSources={(checked) => {
+          setPlaying(false);
+          setOnlyWithSources(checked);
+        }}
+      />
 
       <div className="grid-2" style={{ alignItems: "start" }}>
-        <SideBySideMethodCard
-          label="Original Localization"
-          methodData={origData}
-          activeIdx={activeIdx}
-          countsRows={origCounts}
-          sourcesRows={origData?.sources?.rows || []}
+        <SynchronizedHeatmapCard
+          methodLabel="Original Localization"
+          threshold={origData?.threshold}
+          room={origData?.room}
           heatmap={origHeatmap}
+          activeIdx={activeIdx}
+          totalFrames={origCounts.length}
+          countsRow={activeIdx < origCounts.length ? origCounts[activeIdx] : null}
+          sourcesRows={origData?.sources?.rows || []}
+          linkNames={origData?.link_names || []}
           loading={loadingPair}
+          loadingLabel="جاري تحميل بيانات Original Localization..."
           frameError={origFrameError}
           stageError={origStageError}
         />
-        <SideBySideMethodCard
-          label="Improved Localization"
-          methodData={imprData}
-          activeIdx={activeIdx}
-          countsRows={imprCounts}
-          sourcesRows={imprData?.sources?.rows || []}
+        <SynchronizedHeatmapCard
+          methodLabel="Improved Localization"
+          threshold={imprData?.threshold}
+          room={imprData?.room}
           heatmap={imprHeatmap}
+          activeIdx={activeIdx}
+          totalFrames={imprCounts.length}
+          countsRow={activeIdx < imprCounts.length ? imprCounts[activeIdx] : null}
+          sourcesRows={imprData?.sources?.rows || []}
+          linkNames={imprData?.link_names || []}
           loading={loadingPair}
+          loadingLabel="جاري تحميل بيانات Improved Localization..."
           frameError={imprFrameError}
           stageError={imprStageError}
         />

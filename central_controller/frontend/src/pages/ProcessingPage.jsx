@@ -9,7 +9,9 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  GitCompare,
   Play,
+  Printer,
   RefreshCw,
   RotateCcw,
   Sliders,
@@ -31,6 +33,8 @@ import { DataTable } from "../components/processing/DataTable";
 import { evaluateRunPreflight } from "../components/processing/preflight";
 import { PipelineAResults } from "../components/processing/PipelineAResults";
 import { PipelineBResults, PipelineBStageSelector } from "../components/processing/PipelineBResults";
+import { ReportPrintView } from "../components/processing/ReportPrintView";
+import { RunComparisonViewer } from "../components/processing/RunComparisonViewer";
 import { useNotice } from "../hooks/useNotice";
 import { translateBackendMessage, translatePipelineName, translateStageName } from "../utils/arTranslator";
 import { formatBytes, formatDateTime } from "../utils/formatters";
@@ -162,6 +166,8 @@ export function ProcessingPage({
 
   const [previewModal, setPreviewModal] = useState(null);
   const [snapshotModalRun, setSnapshotModalRun] = useState(null);
+  const [printReportRun, setPrintReportRun] = useState(null);
+  const [compareInitialRunId, setCompareInitialRunId] = useState("");
 
   const [selectedRunId, setSelectedRunId] = useState("");
   const [runDetail, setRunDetail] = useState(null);
@@ -913,6 +919,11 @@ export function ProcessingPage({
     }
   };
 
+  const completedRunsCount = useMemo(
+    () => runs.filter((r) => r.status === "Completed").length,
+    [runs]
+  );
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <AlertBanner notice={notice} onClose={clearNotice} />
@@ -926,6 +937,9 @@ export function ProcessingPage({
             </button>
             <button type="button" className={`btn ${subTab === "results" ? "btn-primary" : ""}`} onClick={() => setSubTab("results")}>
               <Activity size={14} /> 2. التنفيذ واستكشاف النتائج ({runs.length})
+            </button>
+            <button type="button" className={`btn ${subTab === "compare" ? "btn-primary" : ""}`} onClick={() => setSubTab("compare")}>
+              <GitCompare size={14} /> 3. مقارنة تشغيلين ({completedRunsCount})
             </button>
           </div>
           <div className="row-actions">
@@ -1431,6 +1445,25 @@ export function ProcessingPage({
                       <button type="button" className="btn btn-sm" onClick={() => setSnapshotModalRun(runDetail)}>
                         <Sliders size={13} /> لقطة الإعدادات
                       </button>
+                      {runDetail.status === "Completed" && completedRunsCount >= 2 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setCompareInitialRunId(runDetail.run_id);
+                            setSubTab("compare");
+                          }}
+                        >
+                          <GitCompare size={13} /> مقارنة مع تشغيل آخر
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => setPrintReportRun(runDetail)}
+                      >
+                        <Printer size={13} /> تقرير PDF عربي
+                      </button>
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -1535,6 +1568,22 @@ export function ProcessingPage({
             )}
           </div>
         </div>
+      )}
+
+      {subTab === "compare" && (
+        <RunComparisonViewer
+          runs={runs}
+          pipelines={pipelines}
+          initialRunAId={compareInitialRunId || (runDetail?.status === "Completed" ? runDetail.run_id : "")}
+        />
+      )}
+
+      {printReportRun && (
+        <ReportPrintView
+          run={printReportRun}
+          pipelines={pipelines}
+          onClose={() => setPrintReportRun(null)}
+        />
       )}
 
       {/* Experiment Sample Preview Modal */}
