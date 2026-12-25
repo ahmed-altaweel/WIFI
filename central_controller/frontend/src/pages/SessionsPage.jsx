@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
+import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
 import { StatusBadge } from "../components/StatusBadge";
@@ -27,6 +28,11 @@ const TEMPLATE_LABELS = {
 };
 
 const ACTIVE_REC_STATUSES = new Set(["Configuring", "Scheduled", "Recording", "Stopping"]);
+const NON_OVERRIDABLE_REC_STATUSES = new Set(["Stopping", "Stopped", "Completed", "Error", "Failed", "Cancelled"]);
+
+function buildSessionEditorSnapshot(fields) {
+  return JSON.stringify(fields);
+}
 
 export function SessionsPage({ devices, schemas, storageConfig, liveProgress, onRefreshAll, reconnectCount = 0 }) {
   const [sessions, setSessions] = useState([]);
@@ -39,6 +45,11 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
   const [modalError, setModalError] = useState("");
   const [busyAction, setBusyAction] = useState("");
   const [savingSession, setSavingSession] = useState(false);
+  const [editorBaseline, setEditorBaseline] = useState("");
+  const [confirmDiscardEditor, setConfirmDiscardEditor] = useState(false);
+  const selectedSessionIdRef = useRef(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
+  const recordingsReqRef = useRef(0);
   const { notice, clearNotice, showError, showSuccess, showInfo } = useNotice();
 
   // Session form state
@@ -76,11 +87,16 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
 
   const loadRecordings = useCallback(async (sessId) => {
     if (!sessId) return;
+    const reqId = ++recordingsReqRef.current;
     try {
-      const recs = await apiRequest(`/api/sessions/${sessId}/recordings`);
-      setRecordings(recs);
+      const recs = await apiRequest(`/api/sessions/${encodeURIComponent(sessId)}/recordings`);
+      if (recordingsReqRef.current === reqId && selectedSessionIdRef.current === sessId) {
+        setRecordings(recs);
+      }
     } catch {
-      setRecordings([]);
+      if (recordingsReqRef.current === reqId && selectedSessionIdRef.current === sessId) {
+        setRecordings([]);
+      }
     }
   }, []);
 
@@ -118,9 +134,10 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
           return prev;
         }
         const next = [...prev];
+        const prevStatus = next[idx].status;
         next[idx] = {
           ...next[idx],
-          status: "Recording",
+          status: NON_OVERRIDABLE_REC_STATUSES.has(prevStatus) ? prevStatus : "Recording",
           measurement_count: liveProgress.measurement_count ?? next[idx].measurement_count,
           last_rssi_dbm: liveProgress.last_rssi_dbm ?? next[idx].last_rssi_dbm,
           last_reading_at: liveProgress.last_reading_at ?? next[idx].last_reading_at,
@@ -138,45 +155,53 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     }
   }, [liveProgress, selectedSessionId, loadRecordings, loadSessions]);
 
-  const loadNetworksForDevices = async (devIds) => {
-    const map = { ...deviceNetworks };
+  const loadNetworksForDevices = async (devIds, { force = true } = {}) => {
+    const fetched = {};
     await Promise.all(
       devIds.map(async (id) => {
-        if (!map[id]) {
-          try {
-            map[id] = await apiRequest(`/api/devices/${id}/networks`);
-          } catch {
-            map[id] = [];
-          }
+        if (!force && deviceNetworks[id]) {
+          fetched[id] = deviceNetworks[id];
+          return;
+        }
+        try {
+          fetched[id] = await apiRequest(`/api/devices/${encodeURIComponent(id)}/networks`);
+        } catch {
+          fetched[id] = [];
         }
       })
     );
-    setDeviceNetworks(map);
-    return map;
+    setDeviceNetworks((prev) => ({ ...prev, ...fetched }));
+    return { ...deviceNetworks, ...fetched };
   };
 
   const openCreateModal = async () => {
     clearNotice();
     setModalError("");
     setEditingId(null);
-    setName(`تجربة ${formatTime(new Date().toISOString())}`);
-    setDescription("");
+    const nextName = `تجربة ${formatTime(new Date().toISOString())}`;
     const enabledIds = devices.filter((d) => d.enabled).map((d) => d.device_id);
+    const nextSchemaId = schemas[0]?.schema_id || "";
+    const nextFormats = schemas[0]?.output_formats || ["CSV"];
+    const nextDestRoot = storageConfig?.default_root || "";
+    const nextPattern = "RSSI_{receiver_id}_{recording_id}";
+
+    setName(nextName);
+    setDescription("");
     setSelectedReceivers(enabledIds);
-    setSchemaId(schemas[0]?.schema_id || "");
-    setOutputFormats(schemas[0]?.output_formats || ["CSV"]);
+    setSchemaId(nextSchemaId);
+    setOutputFormats(nextFormats);
     setScanInterval(0.5);
     setScanWait(0.5);
     setDurationSeconds("");
     setAutoStop(true);
     setRecordMissing(true);
     setScheduledStart("");
-    setDestRoot(storageConfig?.default_root || "");
+    setDestRoot(nextDestRoot);
     setDirTemplate("template_b");
     setSessionFolder("");
-    setFilenamePattern("RSSI_{receiver_id}_{recording_id}");
+    setFilenamePattern(nextPattern);
 
-    const netsMap = await loadNetworksForDevices(devices.map((d) => d.device_id));
+    const netsMap = await loadNetworksForDevices(devices.map((d) => d.device_id), { force: true });
     const initSel = {};
     for (const id of enabledIds) {
       initSel[id] = (netsMap[id] || [])
@@ -184,6 +209,26 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
         .map((n) => ({ bssid: n.bssid, ssid: n.ssid, transmitter_id: n.transmitter_id }));
     }
     setNetworkSelections(initSel);
+    setEditorBaseline(
+      buildSessionEditorSnapshot({
+        name: nextName,
+        description: "",
+        selectedReceivers: enabledIds,
+        networkSelections: initSel,
+        schemaId: nextSchemaId,
+        outputFormats: nextFormats,
+        scanInterval: 0.5,
+        scanWait: 0.5,
+        durationSeconds: "",
+        autoStop: true,
+        recordMissing: true,
+        scheduledStart: "",
+        destRoot: nextDestRoot,
+        dirTemplate: "template_b",
+        sessionFolder: "",
+        filenamePattern: nextPattern,
+      })
+    );
     setShowEditor(true);
   };
 
@@ -191,26 +236,63 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     clearNotice();
     setModalError("");
     setEditingId(sess.session_id);
-    setName(sess.name);
-    setDescription(sess.description || "");
-    setSelectedReceivers(sess.selected_receivers || []);
-    setNetworkSelections(sess.network_selections || {});
-    setSchemaId(sess.schema_id);
-    setOutputFormats(sess.output_formats || ["CSV"]);
     const rc = sess.recording_config || {};
-    setScanInterval(rc.scan_interval_seconds ?? 0.5);
-    setScanWait(rc.scan_wait_seconds ?? 0.5);
-    setDurationSeconds(rc.duration_seconds ?? "");
-    setAutoStop(rc.auto_stop ?? true);
-    setRecordMissing(rc.record_missing_networks ?? true);
-    setScheduledStart(toLocalDateTimeInput(rc.scheduled_start_at));
     const sc = sess.storage_config || {};
-    setDestRoot(sc.destination_root || storageConfig?.default_root || "");
-    setDirTemplate(sc.directory_template || "template_b");
-    setSessionFolder(sc.session_folder_name || "");
-    setFilenamePattern(sc.filename_pattern || "RSSI_{receiver_id}_{recording_id}");
+    const nextName = sess.name;
+    const nextDesc = sess.description || "";
+    const nextReceivers = sess.selected_receivers || [];
+    const nextNetSel = sess.network_selections || {};
+    const nextSchemaId = sess.schema_id;
+    const nextFormats = sess.output_formats || ["CSV"];
+    const nextInterval = rc.scan_interval_seconds ?? 0.5;
+    const nextWait = rc.scan_wait_seconds ?? 0.5;
+    const nextDuration = rc.duration_seconds ?? "";
+    const nextAutoStop = rc.auto_stop ?? true;
+    const nextRecordMissing = rc.record_missing_networks ?? true;
+    const nextScheduled = toLocalDateTimeInput(rc.scheduled_start_at);
+    const nextDestRoot = sc.destination_root || storageConfig?.default_root || "";
+    const nextTemplate = sc.directory_template || "template_b";
+    const nextFolder = sc.session_folder_name || "";
+    const nextPattern = sc.filename_pattern || "RSSI_{receiver_id}_{recording_id}";
 
-    await loadNetworksForDevices(devices.map((d) => d.device_id));
+    setName(nextName);
+    setDescription(nextDesc);
+    setSelectedReceivers(nextReceivers);
+    setNetworkSelections(nextNetSel);
+    setSchemaId(nextSchemaId);
+    setOutputFormats(nextFormats);
+    setScanInterval(nextInterval);
+    setScanWait(nextWait);
+    setDurationSeconds(nextDuration);
+    setAutoStop(nextAutoStop);
+    setRecordMissing(nextRecordMissing);
+    setScheduledStart(nextScheduled);
+    setDestRoot(nextDestRoot);
+    setDirTemplate(nextTemplate);
+    setSessionFolder(nextFolder);
+    setFilenamePattern(nextPattern);
+
+    setEditorBaseline(
+      buildSessionEditorSnapshot({
+        name: nextName,
+        description: nextDesc,
+        selectedReceivers: nextReceivers,
+        networkSelections: nextNetSel,
+        schemaId: nextSchemaId,
+        outputFormats: nextFormats,
+        scanInterval: nextInterval,
+        scanWait: nextWait,
+        durationSeconds: nextDuration,
+        autoStop: nextAutoStop,
+        recordMissing: nextRecordMissing,
+        scheduledStart: nextScheduled,
+        destRoot: nextDestRoot,
+        dirTemplate: nextTemplate,
+        sessionFolder: nextFolder,
+        filenamePattern: nextPattern,
+      })
+    );
+    await loadNetworksForDevices(devices.map((d) => d.device_id), { force: true });
     setShowEditor(true);
   };
 
@@ -219,7 +301,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
       setSelectedReceivers((prev) => prev.filter((id) => id !== devId));
     } else {
       setSelectedReceivers((prev) => [...prev, devId]);
-      const netsMap = await loadNetworksForDevices([devId]);
+      const netsMap = await loadNetworksForDevices([devId], { force: true });
       if (!networkSelections[devId]) {
         setNetworkSelections((prev) => ({
           ...prev,
@@ -426,6 +508,57 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     if (dirTemplate === "template_c") return `${folder}/rx-01/YYYY-MM-DD/${stem}.${ext}`;
     return `${folder}/rx-01/rec-xxxx/${stem}.${ext}`;
   }, [sessionFolder, filenamePattern, dirTemplate, outputFormats]);
+
+  const currentEditorSnapshot = useMemo(
+    () =>
+      buildSessionEditorSnapshot({
+        name,
+        description,
+        selectedReceivers,
+        networkSelections,
+        schemaId,
+        outputFormats,
+        scanInterval,
+        scanWait,
+        durationSeconds,
+        autoStop,
+        recordMissing,
+        scheduledStart,
+        destRoot,
+        dirTemplate,
+        sessionFolder,
+        filenamePattern,
+      }),
+    [
+      name,
+      description,
+      selectedReceivers,
+      networkSelections,
+      schemaId,
+      outputFormats,
+      scanInterval,
+      scanWait,
+      durationSeconds,
+      autoStop,
+      recordMissing,
+      scheduledStart,
+      destRoot,
+      dirTemplate,
+      sessionFolder,
+      filenamePattern,
+    ]
+  );
+
+  const isEditorDirty = showEditor && editorBaseline !== "" && currentEditorSnapshot !== editorBaseline;
+
+  const requestCloseEditor = () => {
+    if (isEditorDirty) {
+      setConfirmDiscardEditor(true);
+      return;
+    }
+    setModalError("");
+    setShowEditor(false);
+  };
 
   return (
     <>
@@ -778,6 +911,8 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
       {showEditor && (
         <Modal
           title={editingId ? "تعديل جلسة التسجيل" : "إنشاء جلسة تسجيل جديدة"}
+          closeOnBackdrop={false}
+          dirty={isEditorDirty}
           onClose={() => {
             setModalError("");
             setShowEditor(false);
@@ -1056,10 +1191,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
               <button
                 type="button"
                 className="btn"
-                onClick={() => {
-                  setModalError("");
-                  setShowEditor(false);
-                }}
+                onClick={requestCloseEditor}
               >
                 إلغاء
               </button>
@@ -1070,6 +1202,20 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
           </form>
         </Modal>
       )}
+
+      <ConfirmModal
+        open={confirmDiscardEditor}
+        title="تجاهل التعديلات غير المحفوظة"
+        message="لديك تعديلات غير محفوظة في نموذج الجلسة. هل تريد إغلاق النموذج وتجاهل التعديلات؟"
+        confirmLabel="تجاهل التعديلات"
+        variant="warning"
+        onConfirm={() => {
+          setConfirmDiscardEditor(false);
+          setModalError("");
+          setShowEditor(false);
+        }}
+        onCancel={() => setConfirmDiscardEditor(false)}
+      />
     </>
   );
 }

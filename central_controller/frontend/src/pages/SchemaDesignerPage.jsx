@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -37,6 +37,15 @@ const SOURCE_TYPES = [
   { value: "custom", label: "مخصص (custom)" },
 ];
 
+function buildSchemaSnapshot(name, description, fields, outputFormats) {
+  return JSON.stringify({
+    name: name || "",
+    description: description || "",
+    fields: fields || [],
+    outputFormats: outputFormats || [],
+  });
+}
+
 export function SchemaDesignerPage({ schemas, onRefresh }) {
   const [selectedId, setSelectedId] = useState(schemas[0]?.schema_id || "");
   const [isNew, setIsNew] = useState(false);
@@ -44,13 +53,23 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
   const [description, setDescription] = useState("");
   const [fields, setFields] = useState([]);
   const [outputFormats, setOutputFormats] = useState(["CSV"]);
+  const [baselineSnapshot, setBaselineSnapshot] = useState("");
+  const [pendingNav, setPendingNav] = useState(null);
   const [preview, setPreview] = useState(null);
   const [previewTab, setPreviewTab] = useState("CSV");
   const [versions, setVersions] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busyAction, setBusyAction] = useState("");
   const [copiedPreview, setCopiedPreview] = useState(false);
+  const loadedIdRef = useRef("");
+  const loadedVersionRef = useRef(null);
   const { notice, clearNotice, showError, showSuccess } = useNotice();
+
+  const currentSnapshot = useMemo(
+    () => buildSchemaSnapshot(name, description, fields, outputFormats),
+    [name, description, fields, outputFormats]
+  );
+  const isDirty = baselineSnapshot !== "" && currentSnapshot !== baselineSnapshot;
 
   useEffect(() => {
     if (!selectedId && schemas.length > 0 && !isNew) {
@@ -61,31 +80,57 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
   useEffect(() => {
     if (isNew) return;
     const sc = schemas.find((s) => s.schema_id === selectedId);
-    if (sc) {
-      setName(sc.name);
-      setDescription(sc.description || "");
-      setFields(JSON.parse(JSON.stringify(sc.fields)));
-      setOutputFormats([...sc.output_formats]);
+    if (!sc) return;
+    const selectionChanged = loadedIdRef.current !== sc.schema_id;
+    const versionChanged = loadedVersionRef.current !== sc.version;
+    if (!selectionChanged && (isDirty || !versionChanged)) {
+      return;
+    }
+    const nextFields = JSON.parse(JSON.stringify(sc.fields));
+    const nextFormats = [...sc.output_formats];
+    const nextDesc = sc.description || "";
+    loadedIdRef.current = sc.schema_id;
+    loadedVersionRef.current = sc.version;
+    setName(sc.name);
+    setDescription(nextDesc);
+    setFields(nextFields);
+    setOutputFormats(nextFormats);
+    setBaselineSnapshot(buildSchemaSnapshot(sc.name, nextDesc, nextFields, nextFormats));
+    if (selectionChanged) {
       setPreview(null);
     }
-  }, [selectedId, schemas, isNew]);
+  }, [selectedId, schemas, isNew, isDirty]);
 
-  const startNewSchema = () => {
-    setIsNew(true);
-    setSelectedId("");
-    setName("بنية RSSI مخصصة");
-    setDescription("");
-    setOutputFormats(["CSV"]);
-    setFields([
+  const applyNewSchemaDraft = () => {
+    const defaultName = "بنية RSSI مخصصة";
+    const defaultFormats = ["CSV"];
+    const defaultFields = [
       { name: "Timestamp", label: "الطابع الزمني", data_type: "DateTime", required: true, default_value: null, description: "Measurement timestamp", format: "iso8601_ms", constraints: {}, source_type: "system", source_key: "timestamp", is_mandatory: true },
       { name: "Session_ID", label: "معرف الجلسة", data_type: "UUID", required: true, default_value: null, description: "Session ID", format: null, constraints: {}, source_type: "session", source_key: "session_id", is_mandatory: true },
       { name: "Recording_ID", label: "معرف التسجيل", data_type: "UUID", required: true, default_value: null, description: "Recording ID", format: null, constraints: {}, source_type: "session", source_key: "recording_id", is_mandatory: true },
       { name: "Receiver_ID", label: "معرف الاستقبال", data_type: "String", required: true, default_value: null, description: "Receiver ID", format: null, constraints: {}, source_type: "session", source_key: "receiver_id", is_mandatory: true },
       { name: "BSSID", label: "عنوان BSSID", data_type: "String", required: true, default_value: null, description: "AP BSSID", format: null, constraints: {}, source_type: "wifi", source_key: "bssid", is_mandatory: true },
       { name: "RSSI_dBm", label: "قوة الإشارة (dBm)", data_type: "Float", required: false, default_value: null, description: "Signal strength", format: null, constraints: {}, source_type: "wifi", source_key: "rssi_dbm", is_mandatory: true },
-    ]);
+    ];
+    loadedIdRef.current = "";
+    loadedVersionRef.current = null;
+    setIsNew(true);
+    setSelectedId("");
+    setName(defaultName);
+    setDescription("");
+    setOutputFormats(defaultFormats);
+    setFields(defaultFields);
+    setBaselineSnapshot(buildSchemaSnapshot(defaultName, "", defaultFields, defaultFormats));
     setPreview(null);
     clearNotice();
+  };
+
+  const startNewSchema = () => {
+    if (isDirty) {
+      setPendingNav({ type: "new" });
+      return;
+    }
+    applyNewSchemaDraft();
   };
 
   const addField = () => {
@@ -179,6 +224,16 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
           body: JSON.stringify(buildPayload()),
         });
       }
+      loadedIdRef.current = saved.schema_id;
+      loadedVersionRef.current = saved.version;
+      const savedFields = JSON.parse(JSON.stringify(saved.fields || fields));
+      const savedFormats = [...(saved.output_formats || outputFormats)];
+      const savedDesc = saved.description || "";
+      setName(saved.name);
+      setDescription(savedDesc);
+      setFields(savedFields);
+      setOutputFormats(savedFormats);
+      setBaselineSnapshot(buildSchemaSnapshot(saved.name, savedDesc, savedFields, savedFormats));
       showSuccess(`تم حفظ بنية البيانات «${saved.name}» (الإصدار ${saved.version}).`);
       onRefresh();
     } catch (err) {
@@ -215,6 +270,9 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
     try {
       await apiRequest(`/api/schemas/${selectedId}`, { method: "DELETE" });
       setConfirmDelete(false);
+      loadedIdRef.current = "";
+      loadedVersionRef.current = null;
+      setBaselineSnapshot("");
       setSelectedId("");
       setPreview(null);
       showSuccess("تم حذف بنية البيانات.");
@@ -280,6 +338,11 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
                 key={s.schema_id}
                 type="button"
                 onClick={() => {
+                  if (!isNew && s.schema_id === selectedId) return;
+                  if (isDirty) {
+                    setPendingNav({ type: "select", schemaId: s.schema_id });
+                    return;
+                  }
                   clearNotice();
                   setIsNew(false);
                   setSelectedId(s.schema_id);
@@ -317,6 +380,7 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
               </div>
             </div>
             <div className="row-actions">
+              {isDirty && <span className="badge badge-warning">تغييرات غير محفوظة</span>}
               {!isNew && selectedId && (
                 <>
                   <button type="button" className="btn btn-sm" disabled={busyAction === "versions"} onClick={loadVersions}>
@@ -576,6 +640,26 @@ export function SchemaDesignerPage({ schemas, onRefresh }) {
         busy={busyAction === "delete"}
         onConfirm={handleConfirmDelete}
         onCancel={() => setConfirmDelete(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(pendingNav)}
+        title="تجاهل التعديلات غير المحفوظة"
+        message="لديك تعديلات غير محفوظة على بنية البيانات الحالية. هل تريد المتابعة وتجاهل التعديلات؟"
+        confirmLabel="متابعة وتجاهل التعديلات"
+        variant="warning"
+        onConfirm={() => {
+          const action = pendingNav;
+          setPendingNav(null);
+          if (action?.type === "new") {
+            applyNewSchemaDraft();
+          } else if (action?.type === "select" && action.schemaId) {
+            clearNotice();
+            setIsNew(false);
+            setSelectedId(action.schemaId);
+          }
+        }}
+        onCancel={() => setPendingNav(null)}
       />
     </>
   );

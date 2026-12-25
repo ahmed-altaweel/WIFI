@@ -18,6 +18,9 @@ export function installDomShim() {
       this._textContent = String(v ?? "");
       this.children = [makeText(v)];
     }
+    get options() {
+      return findAllNodes(this, (n) => n.tagName === "OPTION");
+    }
   }
   class HTMLIFrameElement extends Element {}
   class HTMLElement extends Element {}

@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Radar, Save, Search, Wifi } from "lucide-react";
 import { apiRequest } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
+import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { formatTime } from "../utils/formatters";
 
-export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastCommandEvent }) {
+export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastCommandEvent, reconnectCount = 0 }) {
   const [selectedDeviceId, setSelectedDeviceId] = useState(initialDeviceId || devices[0]?.device_id || "");
   const [networks, setNetworks] = useState([]);
   const [drafts, setDrafts] = useState({});
@@ -19,7 +20,16 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
   const [scanning, setScanning] = useState(false);
   const [pendingScanCmdId, setPendingScanCmdId] = useState("");
   const [saving, setSaving] = useState(false);
+  const [pendingDeviceSwitch, setPendingDeviceSwitch] = useState("");
   const scanTimerRef = useRef(null);
+  const selectedDeviceIdRef = useRef(selectedDeviceId);
+  selectedDeviceIdRef.current = selectedDeviceId;
+  const loadReqRef = useRef(0);
+  const lastLoadedDeviceRef = useRef("");
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
+  const initialDraftsRef = useRef(initialDrafts);
+  initialDraftsRef.current = initialDrafts;
   const { notice, clearNotice, showError, showInfo, showSuccess } = useNotice();
 
   useEffect(() => {
@@ -39,38 +49,86 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
   }, []);
 
   const loadNetworks = useCallback(
-    async (devId, { preserveNotice = false } = {}) => {
+    async (devId, { preserveNotice = false, forceResetDrafts = false } = {}) => {
       if (!devId) return;
+      const reqId = ++loadReqRef.current;
       setLoading(true);
       if (!preserveNotice) clearNotice();
       try {
-        const list = await apiRequest(`/api/devices/${devId}/networks`);
-        setNetworks(list);
-        const map = {};
+        const list = await apiRequest(`/api/devices/${encodeURIComponent(devId)}/networks`);
+        if (loadReqRef.current !== reqId || selectedDeviceIdRef.current !== devId) {
+          return;
+        }
+        const serverMap = {};
         for (const n of list) {
-          map[n.bssid] = {
+          serverMap[n.bssid] = {
             bssid: n.bssid,
             ssid: n.ssid || "",
             selected: Boolean(n.selected),
             transmitter_id: n.transmitter_id || "",
           };
         }
-        setDrafts(map);
-        setInitialDrafts(map);
+
+        const shouldPreserveDirty = !forceResetDrafts && lastLoadedDeviceRef.current === devId;
+        let mergedDrafts = serverMap;
+        if (shouldPreserveDirty) {
+          const prevDrafts = draftsRef.current || {};
+          const prevInit = initialDraftsRef.current || {};
+          mergedDrafts = {};
+          for (const [bssid, serverRow] of Object.entries(serverMap)) {
+            const d = prevDrafts[bssid];
+            const init = prevInit[bssid];
+            const rowDirty =
+              d &&
+              (!init ||
+                Boolean(d.selected) !== Boolean(init.selected) ||
+                (d.transmitter_id || "") !== (init.transmitter_id || ""));
+            mergedDrafts[bssid] = rowDirty
+              ? {
+                  ...serverRow,
+                  selected: Boolean(d.selected),
+                  transmitter_id: d.transmitter_id || "",
+                }
+              : serverRow;
+          }
+        }
+
+        lastLoadedDeviceRef.current = devId;
+        setNetworks(list);
+        setDrafts(mergedDrafts);
+        setInitialDrafts(serverMap);
       } catch (err) {
-        showError(err.message);
+        if (loadReqRef.current === reqId && selectedDeviceIdRef.current === devId) {
+          showError(err.message);
+        }
       } finally {
-        setLoading(false);
+        if (loadReqRef.current === reqId && selectedDeviceIdRef.current === devId) {
+          setLoading(false);
+        }
       }
     },
     [clearNotice, showError]
   );
 
   useEffect(() => {
+    if (scanTimerRef.current) {
+      clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
     setScanning(false);
     setPendingScanCmdId("");
-    loadNetworks(selectedDeviceId);
+    loadNetworks(selectedDeviceId, { forceResetDrafts: true });
   }, [selectedDeviceId, loadNetworks]);
+
+  const lastReconnectRef = useRef(reconnectCount);
+  useEffect(() => {
+    if (reconnectCount > 0 && reconnectCount !== lastReconnectRef.current) {
+      lastReconnectRef.current = reconnectCount;
+      if (selectedDeviceIdRef.current) {
+        loadNetworks(selectedDeviceIdRef.current, { preserveNotice: true });
+      }
+    }
+  }, [reconnectCount, loadNetworks]);
 
   useEffect(() => {
     if (lastScanEvent && lastScanEvent.device_id === selectedDeviceId) {
@@ -100,22 +158,29 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
   }, [lastCommandEvent, pendingScanCmdId, showError]);
 
   const handleRefreshScan = async () => {
-    if (!selectedDeviceId) return;
+    const scanDevId = selectedDeviceId;
+    if (!scanDevId) return;
     setScanning(true);
     clearNotice();
     try {
-      const cmd = await apiRequest(`/api/devices/${selectedDeviceId}/scan`, { method: "POST" });
+      const cmd = await apiRequest(`/api/devices/${encodeURIComponent(scanDevId)}/scan`, { method: "POST" });
+      if (selectedDeviceIdRef.current !== scanDevId) return;
       setPendingScanCmdId(cmd.command_id || "");
       showInfo("تم إرسال أمر المسح عن بُعد. بانتظار نتائج جهاز الاستقبال...");
       if (scanTimerRef.current) clearTimeout(scanTimerRef.current);
       scanTimerRef.current = setTimeout(() => {
+        scanTimerRef.current = null;
+        if (selectedDeviceIdRef.current !== scanDevId) return;
         setScanning(false);
         setPendingScanCmdId("");
+        showError(`انتهت مهلة انتظار نتائج مسح Wi-Fi للجهاز '${scanDevId}' (15 ثانية) دون استجابة.`);
       }, 15000);
     } catch (err) {
-      showError(err.message);
-      setScanning(false);
-      setPendingScanCmdId("");
+      if (selectedDeviceIdRef.current === scanDevId) {
+        showError(err.message);
+        setScanning(false);
+        setPendingScanCmdId("");
+      }
     }
   };
 
@@ -149,7 +214,7 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
         body: JSON.stringify({ selections }),
       });
       showSuccess("تم حفظ الشبكات المختارة وربط معرفات المرسلات للجهاز " + selectedDeviceId);
-      loadNetworks(selectedDeviceId, { preserveNotice: true });
+      loadNetworks(selectedDeviceId, { preserveNotice: true, forceResetDrafts: true });
     } catch (err) {
       showError(err.message);
     } finally {
@@ -263,7 +328,14 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
                   key={d.device_id}
                   type="button"
                   className={`pill-tab ${d.device_id === selectedDeviceId ? "active" : ""}`}
-                  onClick={() => setSelectedDeviceId(d.device_id)}
+                  onClick={() => {
+                    if (d.device_id === selectedDeviceId) return;
+                    if (isDirty) {
+                      setPendingDeviceSwitch(d.device_id);
+                      return;
+                    }
+                    setSelectedDeviceId(d.device_id);
+                  }}
                 >
                   <span
                     className="status-dot"
@@ -468,6 +540,20 @@ export function NetworksPage({ devices, initialDeviceId, lastScanEvent, lastComm
           )}
         </>
       )}
+
+      <ConfirmModal
+        open={Boolean(pendingDeviceSwitch)}
+        title="تجاهل التعديلات غير المحفوظة"
+        message={`لديك تعديلات غير محفوظة على شبكات الجهاز «${selectedDeviceId}». هل تريد الانتقال إلى «${pendingDeviceSwitch}» وتجاهل هذه التعديلات؟`}
+        confirmLabel="الانتقال وتجاهل التعديلات"
+        variant="warning"
+        onConfirm={() => {
+          const nextId = pendingDeviceSwitch;
+          setPendingDeviceSwitch("");
+          setSelectedDeviceId(nextId);
+        }}
+        onCancel={() => setPendingDeviceSwitch("")}
+      />
     </div>
   );
 }

@@ -316,6 +316,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 initialDeviceId={networkTargetDevice}
                 lastScanEvent={lastScanEvent}
                 lastCommandEvent={lastCommandEvent}
+                reconnectCount={reconnectCount}
               />
             )}
             {page === "sessions" && (
