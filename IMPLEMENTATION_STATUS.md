@@ -190,3 +190,27 @@ Scope & protected-symbol audit (`git diff --name-only 6623f78..HEAD` before `IMP
 - **Batch 3 scope complete:** All assigned tasks (`P1-9`, `P4-1`, `P4-2`, `P4-3`, `P4-4`, `P6-2`) passed with zero skipped items or discrepancies.
 - **Note on frontend test runner:** Added `node --test` tests under `central_controller/frontend/tests/` using Node 22 + existing `esbuild` (`vite` dependency) + `react-dom/client` with a lightweight DOM shim (`central_controller/frontend/tests/helpers/react_dom_harness.mjs`) so zero new npm packages were added to `package.json`.
 - **Remaining backlog for Batch 4+:** Phase 1 (`P1-6`, `P1-7`, `P1-8`, `P1-10`), Phase 2 (`P2-3`, `P2-6`, `P2-7`), Phase 3 (`P3-2`, `P3-3`), Phase 5 (`P5-1`, `P5-2`, `P5-3`, `P5-4`), Phase 6 (`P6-1`), and Phase 7 (`P7-1`, `P7-2`). Remember Plan Gates for `P1-10` and `P2-3`, and Gated Exception approvals for `P2-6`, `P3-2`, `P3-3`, `P5-1`, and `P5-2`.
+
+---
+
+## Stage 3: Visual Design System, Offline Arabic Font & Frontend Localization (Completed)
+
+Executed strictly under `central_controller/frontend/` (plus `IMPLEMENTATION_STATUS.md`), with **ZERO edits** to Python backend or `receiver_agent/` files.
+
+- **Protected frontend symbols verified untouched:** `canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices` in `central_controller/frontend/src/pages/ProcessingPage.jsx` and `autoFillFromExperiment` in `central_controller/frontend/src/components/processing/ConfigConfigurator.jsx` remain completely unaltered.
+- **Approved Design Plan & Technical Safeguards Implemented:**
+  1. **Offline local typography (`central_controller/frontend/package.json`, `src/main.jsx`, `index.html`):** Installed and bundled `@fontsource/ibm-plex-sans-arabic` (`5.3.1`, weights `400`–`700`, Arabic + Latin subsets) and `@fontsource/jetbrains-mono` (`5.3.1`, weights `400`–`700`, Latin subset) locally via Vite (`12` local `.woff2` assets emitted in `dist/assets/`), with zero external CDN or Google Fonts requests.
+  2. **Visual focal-point hierarchy & WCAG contrast (`src/styles/theme.css`, `HeatmapCanvas.jsx`, `SonarCanvas.jsx`, `LineChartSvg.jsx`):** Evolved Light (`:root`) and Dark (`[data-theme="dark"]`) CSS variables with calm low-glare surfaces and high-contrast visualization stage tokens (`--viz-stage-bg`, `--viz-schematic-bg`, `--viz-heatmap-bg`, `--viz-tx-*`, `--viz-rx-*`, `--sonar-*`) plus `.viz-stage`, `.viz-canvas`, `.viz-controls`, and `.viz-legend`. Added `[data-theme]` `MutationObserver` and `document.fonts?.ready` redraw hooks in `HeatmapCanvas.jsx` and `SonarCanvas.jsx`.
+  3. **Frontend-only Arabic localization layer (`central_controller/frontend/src/utils/arTranslator.js`):** Added `translateBackendMessage`, `translateStatus`, `translateStageName`, `translatePipelineName`, `translateMethodName`, `translateColumnHeader`, `translateFactKey`, `isolateLtr`, and `isolateTechnicalTokens` using Unicode LTR isolate marks (`\u2066...\u2069`) for interpolated technical identifiers (`device_id`, `BSSID`, `IP`, paths, negative `RSSI`, timestamps), exact unknown-message fallback, and display-only `DataTable` header translation without mutating row keys or backend Python strings.
+  4. **Accessibility & responsive refinements:** Added `Tab`/`Shift+Tab` modal focus trapping alongside `Escape` handling and focus restoration in `Modal.jsx`, range slider `aria-label` attributes, `<PageToolbar>` consistency in `AuditPage.jsx`, and explicit `dir="ltr"` `.mono` formatting across pages and tables.
+
+### Verification Commands & Results
+
+1. **Frontend unit & component tests (Node 22 + React 18):**
+   - Command: `node --test central_controller/frontend/tests/*.test.mjs`
+   - Result: **25 passed, 0 failed in 2.21s** (all 19 existing `P1-9`/`P4-1`/`P4-2`/`P4-3`/`P4-4`/`P6-2` tests + 6 new Stage 3 tests in `central_controller/frontend/tests/stage3_localization_and_visuals.test.mjs`).
+2. **Production frontend build & offline font verification:**
+   - Command: `npm.cmd --prefix central_controller/frontend run build`
+   - Result: **Exited 0 in 3.82s** (`1621 modules transformed`, `dist/assets/index-CkkGApgC.css 27.17 kB`, `dist/assets/index-BTsBMQgR.js 442.31 kB`, plus 12 `.woff2` local font assets in `dist/assets/` and 0 external CDN URLs).
+3. **Headless browser audit (Edge Chromium via Playwright against built `dist/` with mocked `/api/*`):**
+   - Verified `EXTERNAL_REQUESTS: []`, `LOADED_FONT_FAMILIES: ['IBM Plex Sans Arabic', 'JetBrains Mono']`, `OVERFLOW_REPORT: []` across `375x812`, `768x1024`, and `1280x800` viewports in both `light` and `dark` themes, opaque sticky `th` (`zIndex: 2`), `MODAL_KEYBOARD: {'opened': True, 'tab_trapped': True, 'closed_by_escape': True}`, `PAGE_ERRORS: []`, `CONSOLE_ERRORS: []`, and WCAG AA contrast ratios (`>= 5.02:1` across tested surfaces, buttons, muted text, and badges in both themes).

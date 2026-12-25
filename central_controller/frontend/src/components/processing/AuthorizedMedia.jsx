@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { downloadAuthorizedFile, fetchAuthorizedBlobUrl } from "../../api/client";
+import { translateBackendMessage } from "../../utils/arTranslator";
 import { LoadingState } from "../LoadingState";
 
 export function AuthorizedMedia({ runId, relPath, title }) {
@@ -64,7 +65,7 @@ export function AuthorizedMedia({ runId, relPath, title }) {
           <Download size={12} /> {downloading ? "جاري التنزيل..." : "تنزيل"}
         </button>
       </div>
-      {error && <div className="field-hint" style={{ color: "var(--danger)" }}>{error}</div>}
+      {error && <div className="field-hint" style={{ color: "var(--danger)" }}>{translateBackendMessage(error)}</div>}
       {blobUrl ? (
         <img
           src={blobUrl}

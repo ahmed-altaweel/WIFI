@@ -48,12 +48,21 @@ export function LineChartSvg({
   const yPos = (v) => pad.top + ((maxY - v) / (maxY - minY)) * plotH;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      {title && <div style={{ fontWeight: 600, fontSize: 13 }}>{title}</div>}
+    <div className="viz-stage" style={{ alignItems: "stretch" }}>
+      {title && <div className="viz-stage-title">{title}</div>}
       <div style={{ position: "relative", width: "100%", overflowX: "auto" }}>
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          style={{ width: "100%", height: "auto", minWidth: 460, display: "block", background: "var(--bg-surface-2)", borderRadius: 8, border: "1px solid var(--border-color)" }}
+          style={{
+            width: "100%",
+            height: "auto",
+            minWidth: 460,
+            display: "block",
+            background: "var(--bg-surface-2)",
+            borderRadius: 8,
+            border: "1px solid var(--border-color)",
+            fontFamily: "var(--font-mono)",
+          }}
           onMouseLeave={() => setHoverIdx(null)}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -203,11 +212,11 @@ export function MatrixHeatmapSvg({ matrix, title = "", minVal = null, maxVal = n
   const compact = rows.length > 10 || cols.length > 12;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        {title && <span style={{ fontWeight: 600, fontSize: 13 }}>{title}</span>}
+    <div className="viz-stage" style={{ alignItems: "stretch" }}>
+      <div className="viz-stage-header">
+        {title && <span className="viz-stage-title">{title}</span>}
         {hover && (
-          <span className="mono field-hint">
+          <span className="mono field-hint" dir="ltr">
             {hover.r} × {hover.c}: {hover.v === null ? "NaN" : Number(hover.v).toFixed(3)}
           </span>
         )}

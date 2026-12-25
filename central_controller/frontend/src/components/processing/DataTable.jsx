@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { translateColumnHeader } from "../../utils/arTranslator";
 
 function formatCell(val) {
   if (val === null || val === undefined) return "—";
@@ -52,8 +53,10 @@ export function DataTable({ data, title, pageSize = 15, searchable = true, maxHe
             <div className="search-box" style={{ maxWidth: 240, minWidth: 160 }}>
               <Search size={13} className="search-box-icon" />
               <input
+                type="search"
+                aria-label="تصفية الجدول"
                 className="input"
-                style={{ padding: "4px 28px 4px 8px", fontSize: 12 }}
+                style={{ paddingBlock: 4, fontSize: 12 }}
                 placeholder="تصفية الجدول..."
                 value={query}
                 onChange={(e) => {
@@ -69,18 +72,25 @@ export function DataTable({ data, title, pageSize = 15, searchable = true, maxHe
         <table>
           <thead>
             <tr>
-              {columns.map((c) => (
-                <th key={c} className="mono" style={{ fontSize: 11.5 }}>
-                  {c}
-                </th>
-              ))}
+              {columns.map((c) => {
+                const label = translateColumnHeader(c);
+                return (
+                  <th
+                    key={c}
+                    title={label !== c ? `${label} (${c})` : c}
+                    style={{ fontSize: 12 }}
+                  >
+                    {label}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
             {visible.map((row, idx) => (
               <tr key={idx}>
                 {columns.map((c) => (
-                  <td key={c} className="mono" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
+                  <td key={c} className="mono" dir="ltr" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
                     {formatCell(row[c])}
                   </td>
                 ))}

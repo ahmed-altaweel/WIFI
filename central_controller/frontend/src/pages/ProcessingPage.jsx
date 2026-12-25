@@ -31,6 +31,7 @@ import { evaluateRunPreflight } from "../components/processing/preflight";
 import { PipelineAResults } from "../components/processing/PipelineAResults";
 import { PipelineBResults } from "../components/processing/PipelineBResults";
 import { useNotice } from "../hooks/useNotice";
+import { translateBackendMessage, translatePipelineName, translateStageName } from "../utils/arTranslator";
 import { formatBytes, formatDateTime } from "../utils/formatters";
 
 function canonicalDeviceId(rawId) {
@@ -811,20 +812,20 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                 {selectedExperiment && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                     <div className="kv-grid">
-                      <div className="kv-item"><span className="kv-label">إجمالي الصفوف</span><span className="kv-value mono">{selectedExperiment.total_rows}</span></div>
-                      <div className="kv-item"><span className="kv-label">المدة الكلية</span><span className="kv-value mono">{selectedExperiment.duration_seconds} s</span></div>
-                      <div className="kv-item"><span className="kv-label">المستقبلات</span><span className="kv-value mono">{selectedExperiment.canonical_receivers.join(", ") || "—"}</span></div>
-                      <div className="kv-item"><span className="kv-label">المرسلات المكتشفة</span><span className="kv-value mono">{selectedExperiment.transmitters.join(", ") || "—"}</span></div>
-                      <div className="kv-item"><span className="kv-label">قيم Status</span><span className="kv-value mono" style={{ fontSize: 12 }}>{JSON.stringify(selectedExperiment.status_counts)}</span></div>
+                      <div className="kv-item"><span className="kv-label">إجمالي الصفوف</span><span className="kv-value mono" dir="ltr">{selectedExperiment.total_rows}</span></div>
+                      <div className="kv-item"><span className="kv-label">المدة الكلية</span><span className="kv-value mono" dir="ltr">{selectedExperiment.duration_seconds} s</span></div>
+                      <div className="kv-item"><span className="kv-label">المستقبلات</span><span className="kv-value mono" dir="ltr">{selectedExperiment.canonical_receivers.join(", ") || "—"}</span></div>
+                      <div className="kv-item"><span className="kv-label">المرسلات المكتشفة</span><span className="kv-value mono" dir="ltr">{selectedExperiment.transmitters.join(", ") || "—"}</span></div>
+                      <div className="kv-item"><span className="kv-label">قيم Status</span><span className="kv-value mono" dir="ltr" style={{ fontSize: 12 }}>{JSON.stringify(selectedExperiment.status_counts)}</span></div>
                     </div>
 
                     {selectedExperiment.warnings?.map((w, i) => (
-                      <div key={i} className="alert alert-warning">{w}</div>
+                      <div key={i} className="alert alert-warning">{translateBackendMessage(w)}</div>
                     ))}
 
                     {Object.keys(selectedExperiment.bssid_tx_map || {}).length > 0 && (
                       <div className="alert alert-info">
-                        ربط BSSID → TX المتاح من الجلسة/الملفات: <span className="mono">{JSON.stringify(selectedExperiment.bssid_tx_map)}</span>
+                        ربط BSSID → TX المتاح من الجلسة/الملفات: <span className="mono" dir="ltr">{JSON.stringify(selectedExperiment.bssid_tx_map)}</span>
                       </div>
                     )}
 
@@ -858,18 +859,18 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                                     }}
                                   />
                                 </td>
-                                <td className="mono" style={{ fontSize: 11.5 }} title={f.file_path}>{f.filename}</td>
-                                <td className="mono">{f.uploading_device || f.receivers?.join(",") || "—"}</td>
-                                <td className="mono">{f.row_count}</td>
-                                <td className="mono">{formatBytes(f.file_size_bytes)}</td>
-                                <td className="mono" style={{ fontSize: 11 }}>
+                                <td className="mono" dir="ltr" style={{ fontSize: 11.5 }} title={f.file_path}>{f.filename}</td>
+                                <td className="mono" dir="ltr">{f.uploading_device || f.receivers?.join(",") || "—"}</td>
+                                <td className="mono" dir="ltr">{f.row_count}</td>
+                                <td className="mono" dir="ltr">{formatBytes(f.file_size_bytes)}</td>
+                                <td className="mono" dir="ltr" style={{ fontSize: 11 }}>
                                   {f.time_min_local
                                     ? `${f.time_min_local.slice(11, 19)}–${f.time_max_local.slice(11, 19)}`
                                     : f.time_min_utc
                                       ? `${f.time_min_utc.slice(11, 19)}–${f.time_max_utc.slice(11, 19)}`
                                       : "فارغ"}
                                 </td>
-                                <td><span className="badge badge-neutral">{f.schema_type}</span></td>
+                                <td><span className="badge badge-neutral mono" dir="ltr">{f.schema_type}</span></td>
                               </tr>
                             );
                           })}
@@ -900,7 +901,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <strong style={{ fontSize: 14.5 }}>{p.name}</strong>
+                      <strong style={{ fontSize: 14.5 }}>{translatePipelineName(p.pipeline_id, p.name)}</strong>
                       <span className={`badge ${active ? "badge-info" : "badge-neutral"}`}>{p.stages.length} مراحل</span>
                     </div>
                     <div className="mono field-hint" dir="ltr">{p.notebook_source}</div>
@@ -1073,13 +1074,11 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                   <div className="card-header" style={{ marginBottom: 0 }}>
                     <div>
                       <h3 className="card-title">
-                        {runDetail.experiment_label} <span className="mono field-hint">({runDetail.run_id})</span>
+                        {runDetail.experiment_label} <span className="mono field-hint" dir="ltr">({runDetail.run_id})</span>
                       </h3>
                       <div className="card-subtitle">
-                        {runDetail.pipeline_id === "pipeline_a_v5"
-                          ? "Pipeline A: WiFi Localization V5"
-                          : "Pipeline B: Comprehensive RSSI Analysis, Localization & Tracking"}{" "}
-                        · ملفات الإدخال: {runDetail.input_files?.length || 0}
+                        {translatePipelineName(runDetail.pipeline_id)}{" "}
+                        · ملفات الإدخال: <span className="mono" dir="ltr">{runDetail.input_files?.length || 0}</span>
                       </div>
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -1125,7 +1124,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                   <div>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
                       <span>المراحل المكتملة: {runDetail.completed_stages} / {runDetail.total_stages}</span>
-                      <span className="mono">{runDetail.duration_seconds ? `${runDetail.duration_seconds.toFixed(2)}s` : runDetail.current_stage || ""}</span>
+                      <span className="mono" dir="ltr">{runDetail.duration_seconds ? `${runDetail.duration_seconds.toFixed(2)}s` : runDetail.current_stage || ""}</span>
                     </div>
                     <div className="progress-track">
                       <div
@@ -1136,13 +1135,14 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                   </div>
 
                   {runDetail.error_message && (
-                    <div className="alert alert-danger">{runDetail.error_message}</div>
+                    <div className="alert alert-danger">{translateBackendMessage(runDetail.error_message)}</div>
                   )}
 
                   {/* Stage selector pills */}
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     {(runDetail.stages || []).map((st) => {
                       const active = st.stage_id === activeStageId;
+                      const stageLabel = translateStageName(st.stage_id, st.stage_name);
                       return (
                         <button
                           key={st.stage_id}
@@ -1153,10 +1153,10 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                             opacity: st.status === "Skipped" ? 0.65 : 1,
                             borderColor: st.status === "Failed" ? "var(--danger)" : st.status === "Completed" && !active ? "var(--success)" : undefined,
                           }}
-                          title={st.reason || st.stage_name}
+                          title={st.reason ? translateBackendMessage(st.reason) : stageLabel}
                         >
-                          <span className="mono">{st.stage_order}.</span>
-                          <span>{st.stage_name}</span>
+                          <span className="mono" dir="ltr">{st.stage_order}.</span>
+                          <span>{stageLabel}</span>
                           {st.status === "Completed" && <CheckCircle2 size={12} />}
                         </button>
                       );
@@ -1170,9 +1170,9 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                     <div className="card-header" style={{ marginBottom: 0 }}>
                       <div>
                         <h3 className="card-title">
-                          المرحلة {activeStageMeta.stage_order}: {activeStageMeta.stage_name}
+                          المرحلة {activeStageMeta.stage_order}: {translateStageName(activeStageMeta.stage_id, activeStageMeta.stage_name)}
                         </h3>
-                        <div className="card-subtitle mono">
+                        <div className="card-subtitle mono" dir="ltr">
                           {activeStageMeta.stage_id} {activeStageMeta.duration_seconds !== null && activeStageMeta.duration_seconds !== undefined ? `· ${activeStageMeta.duration_seconds.toFixed(3)}s` : ""}
                         </div>
                       </div>
@@ -1232,7 +1232,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               pageSize={10}
             />
             <div className="field-label">لقطة المعاملات غير القابلة للتعديل:</div>
-            <pre className="mono" style={{ background: "var(--bg-surface-2)", padding: 12, borderRadius: 8, maxHeight: 360, overflow: "auto", fontSize: 11.5 }}>
+            <pre className="mono code-block" style={{ maxHeight: 360, overflow: "auto", fontSize: 11.5 }}>
               {JSON.stringify(snapshotModalRun.config_snapshot, null, 2)}
             </pre>
           </div>

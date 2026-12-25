@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Pause, Play, RotateCcw } from "lucide-react";
 import { apiRequest } from "../../api/client";
+import { isolateLtr, translateBackendMessage } from "../../utils/arTranslator";
 import { DataTable } from "./DataTable";
 import { HeatmapCanvas } from "./HeatmapCanvas";
 import { LineChartSvg } from "./LineChartSvg";
@@ -62,18 +63,18 @@ export function PipelineAResults({ run, activeStageId, stageData }) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div className="kv-grid">
-          <div className="kv-item"><span className="kv-label">صفوف الخام</span><span className="kv-value mono">{s.raw_rows}</span></div>
-          <div className="kv-item"><span className="kv-label">بعد التحضير</span><span className="kv-value mono">{s.prepared_rows}</span></div>
-          <div className="kv-item"><span className="kv-label">قراءات المرجع (REF)</span><span className="kv-value mono">{s.reference_readings}</span></div>
-          <div className="kv-item"><span className="kv-label">قراءات التحليل (ANALYZE)</span><span className="kv-value mono">{s.analyze_readings}</span></div>
-          <div className="kv-item"><span className="kv-label">RSSI صالح</span><span className="kv-value mono">{s.valid_rssi_readings}</span></div>
-          <div className="kv-item"><span className="kv-label">نطاق التوقيت</span><span className="kv-value mono" style={{ fontSize: 11.5 }}>{d.time_range_local?.min} → {d.time_range_local?.max}</span></div>
+          <div className="kv-item"><span className="kv-label">صفوف الخام</span><span className="kv-value mono" dir="ltr">{s.raw_rows}</span></div>
+          <div className="kv-item"><span className="kv-label">بعد التحضير</span><span className="kv-value mono" dir="ltr">{s.prepared_rows}</span></div>
+          <div className="kv-item"><span className="kv-label">قراءات المرجع (REF)</span><span className="kv-value mono" dir="ltr">{s.reference_readings}</span></div>
+          <div className="kv-item"><span className="kv-label">قراءات التحليل (ANALYZE)</span><span className="kv-value mono" dir="ltr">{s.analyze_readings}</span></div>
+          <div className="kv-item"><span className="kv-label">RSSI صالح</span><span className="kv-value mono" dir="ltr">{s.valid_rssi_readings}</span></div>
+          <div className="kv-item"><span className="kv-label">نطاق التوقيت</span><span className="kv-value mono" dir="ltr" style={{ fontSize: 11.5 }}>{d.time_range_local?.min} → {d.time_range_local?.max}</span></div>
         </div>
         {s.unknown_devices?.length > 0 && (
-          <div className="alert alert-warning">أجهزة بلا موقع في DEVICES (أُهملت): {s.unknown_devices.join(", ")}</div>
+          <div className="alert alert-warning">أجهزة بلا موقع في <span className="mono" dir="ltr">DEVICES</span> (أُهملت): {isolateLtr(s.unknown_devices.join(", "))}</div>
         )}
         {d.loading_report?.adaptations?.length > 0 && (
-          <div className="alert alert-info">مواءمات القراءة المطبقة: {d.loading_report.adaptations.join(" · ")}</div>
+          <div className="alert alert-info">مواءمات القراءة المطبقة: {translateBackendMessage(d.loading_report.adaptations.join(" · "))}</div>
         )}
       </div>
     );
@@ -154,22 +155,29 @@ export function PipelineAResults({ run, activeStageId, stageData }) {
 
         {frames.length > 0 && (
           <div className="section-block">
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <div className="viz-controls">
               <button type="button" className="btn btn-sm btn-primary" onClick={() => setPlaying((p) => !p)}>
                 {playing ? <Pause size={13} /> : <Play size={13} />} {playing ? "إيقاف" : "تشغيل التتبع"}
               </button>
-              <button type="button" className="btn btn-sm" onClick={() => { setPlaying(false); setFrameIdx(0); }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="العودة إلى الإطار الأول"
+                title="العودة إلى الإطار الأول"
+                onClick={() => { setPlaying(false); setFrameIdx(0); }}
+              >
                 <RotateCcw size={13} />
               </button>
               <input
                 type="range"
+                aria-label="مؤشر إطار التتبع"
                 min={0}
                 max={frames.length - 1}
                 value={frameIdx}
                 onChange={(e) => { setPlaying(false); setFrameIdx(Number(e.target.value)); }}
                 style={{ flex: 1, minWidth: 160 }}
               />
-              <span className="mono field-hint">
+              <span className="mono field-hint" dir="ltr">
                 {curFrame?.time_label} · إطار {frameIdx + 1}/{frames.length} · أشخاص: {curFrame?.people?.length ?? 0}
               </span>
             </div>

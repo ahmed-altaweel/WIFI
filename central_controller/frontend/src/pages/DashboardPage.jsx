@@ -13,6 +13,7 @@ import {
 import { AlertBanner } from "../components/AlertBanner";
 import { EmptyState } from "../components/EmptyState";
 import { StatusBadge } from "../components/StatusBadge";
+import { translateBackendMessage } from "../utils/arTranslator";
 import { formatRelativeTime, formatTime } from "../utils/formatters";
 
 const ACTIVITY_META = {
@@ -176,10 +177,10 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
                     <tr key={d.device_id} style={!d.online ? { opacity: 0.72 } : undefined}>
                       <td>
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <span style={{ fontWeight: 600 }}>{d.device_id}</span>
+                          <strong className="mono" dir="ltr">{d.device_id}</strong>
                           {!d.enabled && <span className="badge badge-warning">معطّل</span>}
                         </div>
-                        <div className="mono" style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                        <div className="mono" dir="ltr" style={{ color: "var(--text-muted)", fontSize: 11 }}>
                           {d.ip_address || d.hostname || "بانتظار الاتصال"}
                         </div>
                       </td>
@@ -189,8 +190,8 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
                       <td>
                         <StatusBadge status={d.recording_status} />
                       </td>
-                      <td className="mono">{d.metrics?.measurement_count ?? 0}</td>
-                      <td className="mono">
+                      <td className="mono" dir="ltr">{d.metrics?.measurement_count ?? 0}</td>
+                      <td className="mono" dir="ltr">
                         {d.metrics?.last_rssi_dbm != null ? `${d.metrics.last_rssi_dbm} dBm` : "—"}
                       </td>
                       <td>
@@ -276,16 +277,16 @@ export function DashboardPage({ summary, devices, activityLog, loading, onNaviga
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span className={`badge ${meta.badge}`}>{meta.label}</span>
                         {evt.device_id && (
-                          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          <span className="mono" dir="ltr" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                             {evt.device_id}
                           </span>
                         )}
                       </div>
-                      <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      <span className="mono" dir="ltr" style={{ fontSize: 11, color: "var(--text-muted)" }}>
                         {evt.timestamp ? formatTime(evt.timestamp) : ""}
                       </span>
                     </div>
-                    <div style={{ fontSize: 13 }}>{evt.message}</div>
+                    <div style={{ fontSize: 13 }}>{translateBackendMessage(evt.message)}</div>
                   </div>
                 );
               })

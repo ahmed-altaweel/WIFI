@@ -21,6 +21,7 @@ import { PageToolbar } from "../components/PageToolbar";
 import { SelectableCard } from "../components/SelectableCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
+import { isolateLtr, translateBackendMessage } from "../utils/arTranslator";
 import { formatDateTime, formatTime, toLocalDateTimeInput } from "../utils/formatters";
 
 const TEMPLATE_LABELS = {
@@ -699,14 +700,14 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
               <div className="kv-grid">
                 <div className="kv-item">
                   <div className="kv-label">فاصل المسح / الانتظار</div>
-                  <div className="kv-value mono">
+                  <div className="kv-value mono" dir="ltr">
                     {currentSession.recording_config?.scan_interval_seconds ?? 0.5}s /{" "}
                     {currentSession.recording_config?.scan_wait_seconds ?? 0.5}s
                   </div>
                 </div>
                 <div className="kv-item">
                   <div className="kv-label">المدة المحددة</div>
-                  <div className="kv-value mono">
+                  <div className="kv-value mono" dir="ltr">
                     {currentSession.recording_config?.duration_seconds
                       ? `${currentSession.recording_config.duration_seconds}s`
                       : "مستمر حتى الإيقاف"}
@@ -714,11 +715,11 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                 </div>
                 <div className="kv-item">
                   <div className="kv-label">إجمالي العينات (آخر تشغيل)</div>
-                  <div className="kv-value mono">{totalMeasurements}</div>
+                  <div className="kv-value mono" dir="ltr">{totalMeasurements}</div>
                 </div>
                 <div className="kv-item">
                   <div className="kv-label">تاريخ الإنشاء / البدء المجدول</div>
-                  <div className="kv-value mono" style={{ fontSize: 12 }}>
+                  <div className="kv-value mono" dir="ltr" style={{ fontSize: 12 }}>
                     {currentSession.scheduled_start_at ? (
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                         <Clock size={12} /> {formatDateTime(currentSession.scheduled_start_at)}
@@ -754,8 +755,8 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                   </div>
                   {validation.issues.map((iss, idx) => (
                     <div key={idx} style={{ fontSize: 12.5 }}>
-                      [{iss.severity === "error" ? "خطأ" : "تنبيه"}] {iss.device_id ? `${iss.device_id}: ` : ""}
-                      {iss.message}
+                      [{iss.severity === "error" ? "خطأ" : "تنبيه"}] {iss.device_id ? `${isolateLtr(iss.device_id)}: ` : ""}
+                      {translateBackendMessage(iss.message)}
                     </div>
                   ))}
                   {validation.offline_devices.length > 0 && (
@@ -798,29 +799,29 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                         return (
                           <tr key={devId}>
                             <td>
-                              <div className="mono" style={{ fontWeight: 600, marginBottom: 3 }}>
+                              <div className="mono" dir="ltr" style={{ fontWeight: 600, marginBottom: 3 }}>
                                 {devId}
                               </div>
                               <StatusBadge status={dev?.online ? "Connected" : "Offline"} />
                             </td>
-                            <td className="mono" style={{ fontSize: 11.5 }}>
+                            <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                               {targets.length === 0
                                 ? "لا يوجد"
                                 : targets.map((t) => `${t.transmitter_id || t.ssid || t.bssid}`).join(", ")}
                             </td>
-                            <td className="mono" style={{ fontSize: 11.5 }}>
+                            <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                               {rec?.recording_id || "—"}
                             </td>
                             <td>
                               <StatusBadge status={rec?.status || "Idle"} />
                               {rec?.error_message && (
                                 <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 3 }}>
-                                  {rec.error_message}
+                                  {translateBackendMessage(rec.error_message)}
                                 </div>
                               )}
                             </td>
-                            <td className="mono">{rec?.measurement_count ?? 0}</td>
-                            <td className="mono">
+                            <td className="mono" dir="ltr">{rec?.measurement_count ?? 0}</td>
+                            <td className="mono" dir="ltr">
                               {rec?.last_rssi_dbm != null ? `${rec.last_rssi_dbm} dBm` : "—"}
                             </td>
                             <td>
@@ -883,7 +884,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                               {r.stopped_at ? formatDateTime(r.stopped_at) : "—"}
                             </td>
                             <td style={{ color: "var(--danger)", fontSize: 11.5 }}>
-                              {r.error_message || "—"}
+                              {r.error_message ? translateBackendMessage(r.error_message) : "—"}
                             </td>
                           </tr>
                         ))}
@@ -1172,7 +1173,7 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                 </div>
               </div>
               <div className="field-hint">
-                معاينة المسار الناتج: <span className="mono">{storagePathPreview}</span>
+                معاينة المسار الناتج: <span className="mono" dir="ltr">{storagePathPreview}</span>
               </div>
             </div>
 

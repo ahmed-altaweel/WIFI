@@ -21,6 +21,7 @@ import { Modal } from "../components/Modal";
 import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
+import { translateBackendMessage } from "../utils/arTranslator";
 import { copyToClipboard, formatDateTime, formatRelativeTime } from "../utils/formatters";
 
 export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
@@ -317,11 +318,14 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                         <strong className="mono" dir="ltr">{d.device_id}</strong>
                         {!d.enabled && <span className="badge badge-warning">معطّل</span>}
                       </div>
-                      {d.last_error && (
-                        <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 2 }} title={d.last_error}>
-                          {d.last_error.length > 42 ? `${d.last_error.slice(0, 42)}...` : d.last_error}
-                        </div>
-                      )}
+                      {d.last_error && (() => {
+                        const errText = translateBackendMessage(d.last_error);
+                        return (
+                          <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 2 }} title={errText}>
+                            {errText.length > 48 ? `${errText.slice(0, 48)}...` : errText}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td>
                       <div style={{ fontWeight: 500 }}>{d.hostname || "—"}</div>
@@ -542,18 +546,18 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
 
           {selectedDevice.last_error && (
             <AlertBanner type="danger">
-              <strong>آخر خطأ:</strong> {selectedDevice.last_error}
+              <strong>آخر خطأ:</strong> {translateBackendMessage(selectedDevice.last_error)}
             </AlertBanner>
           )}
 
           <div className="kv-grid">
             <div className="kv-item">
               <div className="kv-label">اسم المضيف (Hostname)</div>
-              <div className="kv-value">{selectedDevice.hostname || "—"}</div>
+              <div className="kv-value mono" dir="ltr">{selectedDevice.hostname || "—"}</div>
             </div>
             <div className="kv-item">
               <div className="kv-label">عنوان IP</div>
-              <div className="kv-value mono">{selectedDevice.ip_address || "—"}</div>
+              <div className="kv-value mono" dir="ltr">{selectedDevice.ip_address || "—"}</div>
             </div>
             <div className="kv-item">
               <div className="kv-label">نظام التشغيل</div>
@@ -565,21 +569,21 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
             </div>
             <div className="kv-item">
               <div className="kv-label">عنوان MAC</div>
-              <div className="kv-value mono">{selectedDevice.mac_address || "—"}</div>
+              <div className="kv-value mono" dir="ltr">{selectedDevice.mac_address || "—"}</div>
             </div>
             <div className="kv-item">
               <div className="kv-label">إصدار العميل</div>
-              <div className="kv-value mono">{selectedDevice.agent_version || "—"}</div>
+              <div className="kv-value mono" dir="ltr">{selectedDevice.agent_version || "—"}</div>
             </div>
             <div className="kv-item">
               <div className="kv-label">آخر نبضة اتصال</div>
-              <div className="kv-value mono">
+              <div className="kv-value mono" dir="ltr">
                 {selectedDevice.last_heartbeat ? formatDateTime(selectedDevice.last_heartbeat) : "لم يرسل"}
               </div>
             </div>
             <div className="kv-item">
               <div className="kv-label">مصدر ومزامنة الساعة</div>
-              <div className="kv-value mono">
+              <div className="kv-value mono" dir="ltr">
                 {selectedDevice.metrics?.clock_source || "—"}{" "}
                 {selectedDevice.metrics?.clock_offset_seconds != null
                   ? `(${selectedDevice.metrics.clock_offset_seconds}s)`

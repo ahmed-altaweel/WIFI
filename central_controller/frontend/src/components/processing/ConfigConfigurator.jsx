@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Copy, GitCompare, Plus, RotateCcw, Save, Trash2, Upload, Wand2 } from "lucide-react";
+import { translateBackendMessage, translatePipelineName, translateStageName } from "../../utils/arTranslator";
 import { HeatmapCanvas } from "./HeatmapCanvas";
 import { Modal } from "../Modal";
 
@@ -235,7 +236,7 @@ function DeviceCoordinatesEditor({
                   const tx = isTxDevice(name);
                   return (
                     <tr key={name}>
-                      <td className="mono" style={{ fontWeight: 700 }}>{name}</td>
+                      <td className="mono" dir="ltr" style={{ fontWeight: 700 }}>{name}</td>
                       <td>
                         <span className={`badge ${tx ? "badge-warning" : "badge-info"}`}>
                           {tx ? "مرسل TX" : "مستقبل RX"}
@@ -258,7 +259,7 @@ function DeviceCoordinatesEditor({
                         />
                       </td>
                       <td>
-                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => removeDev(name)} title="حذف">
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => removeDev(name)} title="حذف" aria-label={`حذف ${name}`}>
                           <Trash2 size={13} />
                         </button>
                       </td>
@@ -272,8 +273,10 @@ function DeviceCoordinatesEditor({
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <input
             className="input mono"
+            dir="ltr"
             style={{ flex: "1 1 150px" }}
             placeholder="مثلاً TX1 أو RX1"
+            aria-label="اسم الجهاز الجديد"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
           />
@@ -396,7 +399,7 @@ export function ConfigConfigurator({
             <span className="badge badge-info">تلقائي</span>
           </div>
           <div className="field-hint">{p.description}</div>
-          {p.unit && <div className="mono field-hint">الوحدة: {p.unit}</div>}
+          {p.unit && <div className="mono field-hint" dir="ltr">الوحدة: {p.unit}</div>}
         </div>
       );
     }
@@ -431,7 +434,7 @@ export function ConfigConfigurator({
       return (
         <div key={p.key} className="field-group">
           <label className="field-label">
-            {p.label} {p.unit ? <span className="field-hint">({p.unit})</span> : null}
+            {p.label} {p.unit ? <span className="field-hint mono" dir="ltr">({p.unit})</span> : null}
           </label>
           <div style={{ display: "flex", gap: 6 }}>
             <DraftNumberInput
@@ -503,7 +506,7 @@ export function ConfigConfigurator({
       <div key={p.key} className="field-group">
         <label className="field-label">
           {p.label}{" "}
-          {p.unit ? <span className="field-hint mono">[{p.unit}]</span> : null}{" "}
+          {p.unit ? <span className="field-hint mono" dir="ltr">[{p.unit}]</span> : null}{" "}
           {p.required && <span style={{ color: "var(--danger)" }}>*</span>}
         </label>
         {isNum ? (
@@ -525,8 +528,8 @@ export function ConfigConfigurator({
           />
         )}
         <div className="field-hint">
-          {p.description} · الافتراضي: <span className="mono">{p.default === null ? "None" : String(p.default)}</span>
-          {p.min !== null && p.max !== null ? ` · النطاق [${p.min} .. ${p.max}]` : ""}
+          {p.description} · الافتراضي: <span className="mono" dir="ltr">{p.default === null ? "None" : String(p.default)}</span>
+          {p.min !== null && p.max !== null ? <> · النطاق <span className="mono" dir="ltr">[{p.min} .. {p.max}]</span></> : ""}
         </div>
       </div>
     );
@@ -555,14 +558,15 @@ export function ConfigConfigurator({
     <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="card-header" style={{ marginBottom: 0 }}>
         <div>
-          <h3 className="card-title">إعدادات الخوارزمية والثوابت — {pipeline?.name}</h3>
+          <h3 className="card-title">إعدادات الخوارزمية والثوابت — {translatePipelineName(pipeline?.pipeline_id, pipeline?.name)}</h3>
           <div className="card-subtitle">
-            المصدر المرجعي: <span className="mono">{pipeline?.notebook_source}</span> · تحكم كامل عبر الموقع دون تعديل الكود
+            المصدر المرجعي: <span className="mono" dir="ltr">{pipeline?.notebook_source}</span> · تحكم كامل عبر الموقع دون تعديل الكود
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <select
             className="select"
+            aria-label="اختيار إعداد محفوظ"
             style={{ width: 240 }}
             value={selectedConfigId || ""}
             onChange={(e) => onSelectConfig(e.target.value)}
@@ -640,10 +644,10 @@ export function ConfigConfigurator({
       {validationResult && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           {validationResult.errors?.map((err, i) => (
-            <div key={i} className="alert alert-danger">{err}</div>
+            <div key={i} className="alert alert-danger">{translateBackendMessage(err)}</div>
           ))}
           {validationResult.warnings?.map((w, i) => (
-            <div key={i} className="alert alert-warning">{w}</div>
+            <div key={i} className="alert alert-warning">{translateBackendMessage(w)}</div>
           ))}
           {validationResult.valid && !validationResult.warnings?.length && (
             <div className="alert alert-success">الإعدادات صالحة ومتوافقة مع التجربة المختارة.</div>
@@ -688,7 +692,7 @@ export function ConfigConfigurator({
                         }}
                       />
                       <span>
-                        {st.order}. {st.name}
+                        {st.order}. {translateStageName(st.id, st.name)}
                       </span>
                     </label>
                   );
@@ -752,12 +756,12 @@ export function ConfigConfigurator({
         <Modal title="مقارنة إعدادين محفوظين" onClose={() => setCompareModalOpen(false)} maxWidth={760}>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="grid-2">
-              <select className="select" value={compareIdA} onChange={(e) => setCompareIdA(e.target.value)}>
+              <select className="select" aria-label="الإعداد الأول للمقارنة" value={compareIdA} onChange={(e) => setCompareIdA(e.target.value)}>
                 {savedConfigs.map((c) => (
                   <option key={c.config_id} value={c.config_id}>{c.name}</option>
                 ))}
               </select>
-              <select className="select" value={compareIdB} onChange={(e) => setCompareIdB(e.target.value)}>
+              <select className="select" aria-label="الإعداد الثاني للمقارنة" value={compareIdB} onChange={(e) => setCompareIdB(e.target.value)}>
                 {savedConfigs.map((c) => (
                   <option key={c.config_id} value={c.config_id}>{c.name}</option>
                 ))}
@@ -778,9 +782,9 @@ export function ConfigConfigurator({
                   <tbody>
                     {diffRows.map((d) => (
                       <tr key={d.key}>
-                        <td className="mono">{d.key}</td>
-                        <td className="mono">{d.a}</td>
-                        <td className="mono">{d.b}</td>
+                        <td className="mono" dir="ltr">{d.key}</td>
+                        <td className="mono" dir="ltr">{d.a}</td>
+                        <td className="mono" dir="ltr">{d.b}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -1,4 +1,5 @@
 import React from "react";
+import { translateStatus } from "../utils/arTranslator";
 
 const STATUS_STYLE = {
   Connected: "badge-success",
@@ -30,41 +31,11 @@ const STATUS_STYLE = {
   pending: "badge-warning",
 };
 
-const STATUS_LABELS = {
-  Connected: "متصل",
-  Idle: "خامل",
-  Scanning: "جاري المسح",
-  Configuring: "جاري التهيئة",
-  Scheduled: "مجدولة",
-  Recording: "جاري التسجيل",
-  Stopping: "جاري الإيقاف",
-  Uploading: "جاري الرفع",
-  "Upload Complete": "اكتمل الرفع",
-  Completed: "مكتمل",
-  Running: "قيد التنفيذ",
-  Skipped: "تم التخطي",
-  Cancelled: "ملغى",
-  Stopped: "متوقف",
-  Draft: "مسودة",
-  Ready: "جاهز",
-  Disconnected: "غير متصل",
-  Offline: "غير متصل",
-  Error: "خطأ",
-  Failed: "فشل",
-  Pending: "قيد الانتظار",
-  timed_out: "انتهت المهلة",
-  failed: "فشل",
-  executed: "تم التنفيذ",
-  acknowledged: "تم الاستلام",
-  delivered: "تم التسليم",
-  pending: "قيد الانتظار",
-};
-
 const PULSING_STATUSES = new Set(["Recording", "Scanning", "Uploading", "Configuring", "Stopping", "Running"]);
 
 export function StatusBadge({ status }) {
   const cls = STATUS_STYLE[status] || "badge-neutral";
-  const label = STATUS_LABELS[status] || status || "غير معروف";
+  const label = translateStatus(status);
   const pulse = PULSING_STATUSES.has(status);
   return (
     <span className={`badge ${cls}`} title={status ? `${label} (${status})` : label}>

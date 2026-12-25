@@ -1,5 +1,30 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Pause, Play, RotateCcw } from "lucide-react";
+import { translateMethodName } from "../../utils/arTranslator";
+
+function readSonarTokens() {
+  const defaults = {
+    monoFont: '"JetBrains Mono", Consolas, monospace',
+    bg: "#030805",
+    ring: "#1f6f3f",
+    accent: "#3ddc84",
+    sweep: "#9dffc3",
+    deviceLabel: "#5eead4",
+  };
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
+    return defaults;
+  }
+  const cs = getComputedStyle(document.documentElement);
+  const pick = (varName, fallback) => cs.getPropertyValue(varName).trim() || fallback;
+  return {
+    monoFont: pick("--font-mono", defaults.monoFont),
+    bg: pick("--sonar-bg", defaults.bg),
+    ring: pick("--sonar-ring", defaults.ring),
+    accent: pick("--sonar-accent", defaults.accent),
+    sweep: pick("--sonar-sweep", defaults.sweep),
+    deviceLabel: pick("--sonar-device-label", defaults.deviceLabel),
+  };
+}
 
 export function SonarCanvas({ sonarData, methodName = "Original" }) {
   const method = sonarData?.methods?.[methodName];
@@ -10,7 +35,31 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
 
   const [frameIdx, setFrameIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [renderTick, setRenderTick] = useState(0);
   const canvasRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    let observer = null;
+    if (typeof MutationObserver !== "undefined" && typeof document !== "undefined" && document.documentElement) {
+      observer = new MutationObserver(() => {
+        if (active) setRenderTick((t) => t + 1);
+      });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+    }
+    if (typeof document !== "undefined" && document.fonts?.ready?.then) {
+      document.fonts.ready.then(() => {
+        if (active) setRenderTick((t) => t + 1);
+      });
+    }
+    return () => {
+      active = false;
+      observer?.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     setFrameIdx(0);
@@ -33,12 +82,13 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
     const cx = size / 2;
     const cy = size / 2;
     const maxRpx = size * 0.41;
+    const tok = readSonarTokens();
 
-    ctx.fillStyle = "#030704";
+    ctx.fillStyle = tok.bg;
     ctx.fillRect(0, 0, size, size);
 
     // Range rings
-    ctx.strokeStyle = "#1f6f3f";
+    ctx.strokeStyle = tok.ring;
     ctx.lineWidth = 1;
     const stepR = Math.max(1, Math.floor(rMax / 5));
     for (let r = stepR; r <= rMax + 0.01; r += stepR) {
@@ -46,13 +96,13 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
       ctx.beginPath();
       ctx.arc(cx, cy, rp, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = "#3ddc84";
-      ctx.font = "10px monospace";
+      ctx.fillStyle = tok.accent;
+      ctx.font = `10px ${tok.monoFont}`;
       ctx.fillText(`${r.toFixed(0)}m`, cx + rp * 0.707 + 4, cy + rp * 0.707);
     }
 
     // Outer circle & crosshairs (North = 0 deg top, clockwise)
-    ctx.strokeStyle = "#3ddc84";
+    ctx.strokeStyle = tok.accent;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.arc(cx, cy, maxRpx, 0, Math.PI * 2);
@@ -85,8 +135,8 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
       } else {
         ctx.fillRect(px - 4, py - 4, 8, 8);
       }
-      ctx.fillStyle = "#5eead4";
-      ctx.font = "9px monospace";
+      ctx.fillStyle = tok.deviceLabel;
+      ctx.font = `9.5px ${tok.monoFont}`;
       ctx.fillText(name, px + 6, py + 3);
     });
 
@@ -104,7 +154,7 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
         ctx.stroke();
       }
       const leadRad = ((cur.sweep_deg - 90) * Math.PI) / 180;
-      ctx.strokeStyle = "#9dffc3";
+      ctx.strokeStyle = tok.sweep;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
@@ -123,7 +173,7 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
           const px = cx + rp * Math.cos(rad);
           const py = cy + rp * Math.sin(rad);
           ctx.fillStyle = `rgba(186, 255, 208, ${0.9 * fade})`;
-          ctx.strokeStyle = "#3ddc84";
+          ctx.strokeStyle = tok.accent;
           ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.arc(px, py, 4 + Math.min(5, p.score * 4), 0, Math.PI * 2);
@@ -132,35 +182,55 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
         }
       }
 
-      ctx.fillStyle = "#3ddc84";
-      ctx.font = "bold 12px monospace";
+      ctx.fillStyle = tok.accent;
+      ctx.font = `bold 12px ${tok.monoFont}`;
       ctx.textAlign = "center";
       ctx.fillText(`${cur.time_label} · ${cur.period}`, cx, 20);
     }
-  }, [frames, frameIdx, rMax, trail, devicesPolar]);
+  }, [frames, frameIdx, rMax, trail, devicesPolar, renderTick]);
 
   if (!frames.length) {
-    return <div className="field-hint">لا توجد مصادر ضمن مجال عرض السونار لطريقة {methodName}.</div>;
+    return (
+      <div className="field-hint">
+        لا توجد مصادر ضمن مجال عرض السونار لطريقة {translateMethodName(methodName)}.
+      </div>
+    );
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "center" }}>
+    <div className="viz-stage">
+      <div className="viz-stage-header">
+        <span className="viz-stage-title">العرض القطبي الهندسي — {translateMethodName(methodName)}</span>
+        <span className="mono field-hint" dir="ltr">
+          r_max={rMax}m · {frames[frameIdx]?.time_label || ""}
+        </span>
+      </div>
       <canvas
         ref={canvasRef}
         width={420}
         height={420}
-        style={{ maxWidth: "100%", height: "auto", borderRadius: "50%", border: "2px solid #1f6f3f" }}
+        className="viz-canvas-sonar"
       />
-      <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", maxWidth: 460 }}>
+      <div className="viz-controls" style={{ maxWidth: 460 }}>
         <button type="button" className="btn btn-sm btn-primary" onClick={() => setPlaying((p) => !p)}>
           {playing ? <Pause size={13} /> : <Play size={13} />}
           {playing ? "إيقاف" : "تشغيل"}
         </button>
-        <button type="button" className="btn btn-sm" onClick={() => { setPlaying(false); setFrameIdx(0); }}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          aria-label="العودة إلى الإطار الأول"
+          title="العودة إلى الإطار الأول"
+          onClick={() => {
+            setPlaying(false);
+            setFrameIdx(0);
+          }}
+        >
           <RotateCcw size={13} />
         </button>
         <input
           type="range"
+          aria-label="مؤشر إطار السونار"
           min={0}
           max={Math.max(0, frames.length - 1)}
           value={frameIdx}
@@ -170,7 +240,7 @@ export function SonarCanvas({ sonarData, methodName = "Original" }) {
           }}
           style={{ flex: 1 }}
         />
-        <span className="mono field-hint">
+        <span className="mono field-hint" dir="ltr">
           {frameIdx + 1}/{frames.length}
         </span>
       </div>

@@ -10,6 +10,61 @@ function formatScaleTick(val) {
   return Number(val).toFixed(3).replace(/\.?0+$/, "");
 }
 
+function readVizTokens(hasHeatmap) {
+  const defaults = {
+    theme: "dark",
+    monoFont: '"JetBrains Mono", Consolas, monospace',
+    sansFont: '"IBM Plex Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif',
+    canvasBg: hasHeatmap ? "#090d16" : "#0a101d",
+    gridStroke: hasHeatmap ? "rgba(255,255,255,0.16)" : "rgba(148,163,184,0.16)",
+    axisFill: hasHeatmap ? "#cbd5e1" : "#94a3b8",
+    borderStroke: "#64748b",
+    txColor: hasHeatmap ? "#ff9757" : "#fb923c",
+    rxColor: hasHeatmap ? "#38bdf8" : "#38bdf8",
+    labelColor: "#e2e8f0",
+    markerStroke: "#ffffff",
+    linkStroke: "#38bdf8",
+    sourceColor: "#4ade80",
+  };
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
+    return defaults;
+  }
+  const root = document.documentElement;
+  const theme = root?.getAttribute?.("data-theme") || "dark";
+  const cs = getComputedStyle(root);
+  const pick = (varName, fallback) => cs.getPropertyValue(varName).trim() || fallback;
+  const isLightSchematic = !hasHeatmap && theme === "light";
+  return {
+    theme,
+    monoFont: pick("--font-mono", defaults.monoFont),
+    sansFont: pick("--font-sans", defaults.sansFont),
+    canvasBg: hasHeatmap
+      ? pick("--viz-heatmap-bg", "#090d16")
+      : pick("--viz-schematic-bg", isLightSchematic ? "#f8fafc" : "#0a101d"),
+    gridStroke: hasHeatmap
+      ? pick("--viz-grid-heatmap", "rgba(255,255,255,0.16)")
+      : pick("--viz-grid-schematic", isLightSchematic ? "rgba(15,23,42,0.11)" : "rgba(148,163,184,0.16)"),
+    axisFill: hasHeatmap
+      ? pick("--viz-axis-heatmap", "#cbd5e1")
+      : pick("--viz-axis-schematic", isLightSchematic ? "#475569" : "#94a3b8"),
+    borderStroke: hasHeatmap
+      ? pick("--viz-border-heatmap", "#64748b")
+      : pick("--viz-border-schematic", isLightSchematic ? "#94a3b8" : "#64748b"),
+    txColor: hasHeatmap
+      ? pick("--viz-tx-heatmap", "#ff9757")
+      : pick("--viz-tx-schematic", isLightSchematic ? "#c2410c" : "#fb923c"),
+    rxColor: hasHeatmap
+      ? pick("--viz-rx-heatmap", "#38bdf8")
+      : pick("--viz-rx-schematic", isLightSchematic ? "#0369a1" : "#38bdf8"),
+    labelColor: hasHeatmap
+      ? pick("--viz-label-heatmap", "#e2e8f0")
+      : pick("--viz-label-schematic", isLightSchematic ? "#0f172a" : "#e2e8f0"),
+    markerStroke: isLightSchematic ? "#ffffff" : "#ffffff",
+    linkStroke: pick("--viz-link-stroke", isLightSchematic ? "#0284c7" : "#38bdf8"),
+    sourceColor: pick("--viz-source-stroke", isLightSchematic ? "#22c55e" : "#4ade80"),
+  };
+}
+
 function computeScaleBounds(heatmap, vmin, vmax) {
   const hasExplicitMin = vmin !== null && vmin !== undefined && Number.isFinite(Number(vmin));
   const hasExplicitMax = vmax !== null && vmax !== undefined && Number.isFinite(Number(vmax));
@@ -85,6 +140,31 @@ export function HeatmapCanvas({
 }) {
   const canvasRef = useRef(null);
   const [hoverInfo, setHoverInfo] = useState(null);
+  const [renderTick, setRenderTick] = useState(0);
+
+  // Redraw when [data-theme] toggles or bundled local fonts finish loading
+  useEffect(() => {
+    let active = true;
+    let observer = null;
+    if (typeof MutationObserver !== "undefined" && typeof document !== "undefined" && document.documentElement) {
+      observer = new MutationObserver(() => {
+        if (active) setRenderTick((t) => t + 1);
+      });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+    }
+    if (typeof document !== "undefined" && document.fonts?.ready?.then) {
+      document.fonts.ready.then(() => {
+        if (active) setRenderTick((t) => t + 1);
+      });
+    }
+    return () => {
+      active = false;
+      observer?.disconnect();
+    };
+  }, []);
 
   const scaleBounds = useMemo(
     () => computeScaleBounds(heatmap, vmin, vmax),
@@ -102,17 +182,20 @@ export function HeatmapCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
+    const hasHeatmap = Boolean(heatmap && heatmap.length > 0 && heatmap[0]?.length > 0);
+    const viz = readVizTokens(hasHeatmap);
+
     ctx.clearRect(0, 0, canvasW, canvasH);
 
     // Background
-    ctx.fillStyle = "#0b1120";
+    ctx.fillStyle = viz.canvasBg;
     ctx.fillRect(0, 0, canvasW, canvasH);
 
     const toPxX = (x) => margin.left + (x / roomLength) * plotW;
     const toPxY = (y) => margin.top + (1 - y / roomWidth) * plotH;
 
     // Draw heatmap matrix (origin="lower": row 0 = bottom)
-    if (heatmap && heatmap.length > 0 && heatmap[0]?.length > 0) {
+    if (hasHeatmap) {
       const rows = heatmap.length;
       const cols = heatmap[0].length;
       const cellW = plotW / cols;
@@ -130,7 +213,7 @@ export function HeatmapCanvas({
     }
 
     // Room grid & border
-    ctx.strokeStyle = "rgba(255,255,255,0.16)";
+    ctx.strokeStyle = viz.gridStroke;
     ctx.lineWidth = 1;
     for (let gx = 0; gx <= roomLength + 1e-6; gx += cellSize) {
       const px = toPxX(gx);
@@ -138,8 +221,8 @@ export function HeatmapCanvas({
       ctx.moveTo(px, margin.top);
       ctx.lineTo(px, margin.top + plotH);
       ctx.stroke();
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "10px monospace";
+      ctx.fillStyle = viz.axisFill;
+      ctx.font = `10px ${viz.monoFont}`;
       ctx.textAlign = "center";
       ctx.fillText(gx.toFixed(1).replace(/\.0$/, ""), px, margin.top + plotH + 14);
     }
@@ -149,13 +232,13 @@ export function HeatmapCanvas({
       ctx.moveTo(margin.left, py);
       ctx.lineTo(margin.left + plotW, py);
       ctx.stroke();
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "10px monospace";
+      ctx.fillStyle = viz.axisFill;
+      ctx.font = `10px ${viz.monoFont}`;
       ctx.textAlign = "right";
       ctx.fillText(gy.toFixed(1).replace(/\.0$/, ""), margin.left - 6, py + 3);
     }
-    ctx.strokeStyle = "#94a3b8";
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = viz.borderStroke;
+    ctx.lineWidth = 1.6;
     ctx.strokeRect(margin.left, margin.top, plotW, plotH);
 
     // Highlight links
@@ -166,8 +249,8 @@ export function HeatmapCanvas({
         const p1 = devices[lk.rx];
         const p2 = devices[lk.tx];
         if (!p1 || !p2) return;
-        ctx.strokeStyle = lk.color || TRACK_COLORS[idx % TRACK_COLORS.length];
-        ctx.lineWidth = lk.width || 1.8;
+        ctx.strokeStyle = lk.color || TRACK_COLORS[idx % TRACK_COLORS.length] || viz.linkStroke;
+        ctx.lineWidth = lk.width || 2.0;
         ctx.beginPath();
         ctx.moveTo(toPxX(p1[0]), toPxY(p1[1]));
         ctx.lineTo(toPxX(p2[0]), toPxY(p2[1]));
@@ -194,7 +277,7 @@ export function HeatmapCanvas({
         const first = pts[0];
         const last = pts[pts.length - 1];
         ctx.fillStyle = col;
-        ctx.strokeStyle = "#fff";
+        ctx.strokeStyle = viz.markerStroke;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(toPxX(first.x), toPxY(first.y), 5, 0, Math.PI * 2);
@@ -233,8 +316,8 @@ export function HeatmapCanvas({
       ctx.strokeStyle = col;
       ctx.lineWidth = 2.8;
       ctx.stroke();
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 11px sans-serif";
+      ctx.fillStyle = viz.labelColor;
+      ctx.font = `bold 11px ${viz.monoFont}`;
       ctx.textAlign = "left";
       ctx.fillText(`P${p.person}`, cx + 11, cy + 4);
     });
@@ -243,9 +326,9 @@ export function HeatmapCanvas({
     sources.forEach((s, idx) => {
       const cx = toPxX(s.x ?? s.X);
       const cy = toPxY(s.y ?? s.Y);
-      const col = s.color || "#4ade80";
+      const col = s.color || viz.sourceColor;
       ctx.fillStyle = col;
-      ctx.strokeStyle = "#ffffff";
+      ctx.strokeStyle = viz.markerStroke;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(cx, cy - 8);
@@ -256,8 +339,8 @@ export function HeatmapCanvas({
       ctx.fill();
       ctx.stroke();
       if (s.label || s.Rank) {
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 11px monospace";
+        ctx.fillStyle = viz.labelColor;
+        ctx.font = `bold 11px ${viz.monoFont}`;
         ctx.textAlign = "left";
         ctx.fillText(s.label || `S${s.Rank ?? idx + 1}`, cx + 9, cy - 4);
       }
@@ -269,9 +352,9 @@ export function HeatmapCanvas({
       const cx = toPxX(coords[0]);
       const cy = toPxY(coords[1]);
       const isTx = /^tx/i.test(name) || (Array.isArray(txDevices) && txDevices.includes(name));
-      ctx.fillStyle = isTx ? "#ff9757" : "#44bdff";
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.3;
+      ctx.fillStyle = isTx ? viz.txColor : viz.rxColor;
+      ctx.strokeStyle = viz.markerStroke;
+      ctx.lineWidth = 1.4;
       if (isTx) {
         ctx.beginPath();
         ctx.moveTo(cx, cy - 6);
@@ -284,18 +367,18 @@ export function HeatmapCanvas({
         ctx.fillRect(cx - 5, cy - 5, 10, 10);
         ctx.strokeRect(cx - 5, cy - 5, 10, 10);
       }
-      ctx.fillStyle = "#e2e8f0";
-      ctx.font = "bold 10px monospace";
+      ctx.fillStyle = viz.labelColor;
+      ctx.font = `bold 10.5px ${viz.monoFont}`;
       ctx.textAlign = coords[0] >= roomLength - 0.3 ? "right" : "left";
       ctx.fillText(name, coords[0] >= roomLength - 0.3 ? cx - 8 : cx + 8, isTx ? cy - 6 : cy + 12);
     });
 
     // Axis titles
-    ctx.fillStyle = "#cbd5e1";
-    ctx.font = "11px sans-serif";
+    ctx.fillStyle = viz.axisFill;
+    ctx.font = `11px ${viz.sansFont}`;
     ctx.textAlign = "center";
     ctx.fillText("X (m)", margin.left + plotW / 2, canvasH - 4);
-  }, [roomLength, roomWidth, cellSize, devices, txDevices, heatmap, scaleBounds, sources, people, trails, tracks, highlightLinks, canvasW, canvasH, plotW, plotH]);
+  }, [roomLength, roomWidth, cellSize, devices, txDevices, heatmap, scaleBounds, sources, people, trails, tracks, highlightLinks, canvasW, canvasH, plotW, plotH, renderTick]);
 
   const handleMouseMove = (e) => {
     const canvas = canvasRef.current;
@@ -321,11 +404,13 @@ export function HeatmapCanvas({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "center", width: "100%" }}>
-      <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-        <span style={{ fontWeight: 600, fontSize: 13 }}>{title}</span>
+    <div className="viz-stage">
+      <div className="viz-stage-header">
+        <span className="viz-stage-title">{title}</span>
         <span className="mono field-hint" dir="ltr">
-          {hoverInfo ? `X=${hoverInfo.x}m, Y=${hoverInfo.y}m${hoverInfo.val !== null ? ` | Score=${Number(hoverInfo.val).toFixed(3)}` : ""}` : "مرّر المؤشر لقراءة الإحداثيات"}
+          {hoverInfo
+            ? `X=${hoverInfo.x}m, Y=${hoverInfo.y}m${hoverInfo.val !== null ? ` | Score=${Number(hoverInfo.val).toFixed(3)}` : ""}`
+            : "مرّر المؤشر لقراءة الإحداثيات"}
         </span>
       </div>
       <canvas
@@ -334,7 +419,7 @@ export function HeatmapCanvas({
         height={canvasH}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHoverInfo(null)}
-        style={{ maxWidth: "100%", height: "auto", borderRadius: 10, border: "1px solid var(--border-color)" }}
+        className="viz-canvas"
       />
       {showColorScale && (
         <div className="heatmap-colorbar" aria-label={colorScaleLabel || "مقياس شدة الألوان"}>
@@ -355,11 +440,25 @@ export function HeatmapCanvas({
           </span>
         </div>
       )}
-      <div style={{ display: "flex", gap: 14, fontSize: 11.5, color: "var(--text-muted)", flexWrap: "wrap" }}>
-        <span>▲ TX (مرسل)</span>
-        <span>■ RX (مستقبل)</span>
-        {people.length > 0 && <span>● مرصود الآن | ○ محفوظ (HOLD)</span>}
-        {sources.length > 0 && <span>◆ مصدر مكتشف</span>}
+      <div className="viz-legend">
+        <span className="viz-legend-item">
+          <span className="viz-legend-tx" aria-hidden="true">▲</span>
+          <span><span className="mono" dir="ltr">TX</span> (مرسل)</span>
+        </span>
+        <span className="viz-legend-item">
+          <span className="viz-legend-rx" aria-hidden="true">■</span>
+          <span><span className="mono" dir="ltr">RX</span> (مستقبل)</span>
+        </span>
+        {people.length > 0 && (
+          <span className="viz-legend-item">
+            <span>● مرصود الآن | ○ محفوظ (<span className="mono" dir="ltr">HOLD</span>)</span>
+          </span>
+        )}
+        {sources.length > 0 && (
+          <span className="viz-legend-item">
+            <span>◆ مصدر مكتشف</span>
+          </span>
+        )}
       </div>
     </div>
   );

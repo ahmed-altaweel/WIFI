@@ -6,6 +6,7 @@ import { EmptyState } from "../components/EmptyState";
 import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
+import { translateBackendMessage } from "../utils/arTranslator";
 import { formatBytes, formatDateTime } from "../utils/formatters";
 
 export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, reconnectCount = 0 }) {
@@ -258,7 +259,9 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, 
                       <td>
                         <StatusBadge status={u.status} />
                         {u.error_message && (
-                          <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 3 }}>{u.error_message}</div>
+                          <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 3 }}>
+                            {translateBackendMessage(u.error_message)}
+                          </div>
                         )}
                       </td>
                       <td>
@@ -349,19 +352,20 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, 
                           <button
                             type="button"
                             className="btn btn-sm btn-ghost mono"
+                            dir="ltr"
                             style={{ padding: 0, fontWeight: 600 }}
                             onClick={() => browse(item.relative_path)}
                           >
                             {item.name}
                           </button>
                         ) : (
-                          <span className="mono">{item.name}</span>
+                          <span className="mono" dir="ltr">{item.name}</span>
                         )}
                       </div>
                     </td>
                     <td>{item.is_dir ? "مجلد" : "ملف بيانات"}</td>
-                    <td className="mono">{item.is_dir ? "—" : formatBytes(item.size_bytes)}</td>
-                    <td className="mono" style={{ fontSize: 11.5 }}>{formatDateTime(item.modified_at)}</td>
+                    <td className="mono" dir="ltr">{item.is_dir ? "—" : formatBytes(item.size_bytes)}</td>
+                    <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{formatDateTime(item.modified_at)}</td>
                     <td>
                       {!item.is_dir && (
                         <button

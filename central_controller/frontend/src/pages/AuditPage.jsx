@@ -6,6 +6,7 @@ import { EmptyState } from "../components/EmptyState";
 import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
+import { translateBackendMessage } from "../utils/arTranslator";
 import { formatDateTime } from "../utils/formatters";
 
 function formatDetails(detailsJson) {
@@ -168,7 +169,9 @@ export function AuditPage({ lastCommandEvent, reconnectCount = 0 }) {
                     <td><StatusBadge status={c.status} /></td>
                     <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{formatDateTime(c.sent_at)}</td>
                     <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{c.acked_at ? formatDateTime(c.acked_at) : "—"}</td>
-                    <td style={{ color: "var(--danger)", fontSize: 12 }}>{c.error_message || "—"}</td>
+                    <td style={{ color: "var(--danger)", fontSize: 12 }}>
+                      {c.error_message ? translateBackendMessage(c.error_message) : "—"}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -185,18 +188,16 @@ export function AuditPage({ lastCommandEvent, reconnectCount = 0 }) {
             </h3>
             <div className="card-subtitle">سجل العمليات الإدارية وتغييرات الإعدادات والأمان</div>
           </div>
-          {audits.length > 0 && (
-            <div className="search-box" style={{ maxWidth: 280 }}>
-              <Search size={14} className="search-box-icon" />
-              <input
-                className="input"
-                placeholder="بحث في سجل المراجعة..."
-                value={auditSearch}
-                onChange={(e) => setAuditSearch(e.target.value)}
-              />
-            </div>
-          )}
         </div>
+
+        {audits.length > 0 && (
+          <PageToolbar
+            search={auditSearch}
+            onSearchChange={setAuditSearch}
+            searchPlaceholder="بحث في سجل المراجعة..."
+            searchLabel="البحث في سجل المراجعة"
+          />
+        )}
 
         {audits.length === 0 ? (
           <EmptyState compact icon={ShieldAlert} title="لا توجد أحداث مراجعة بعد" />

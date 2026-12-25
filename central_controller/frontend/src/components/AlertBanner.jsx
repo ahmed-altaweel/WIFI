@@ -1,5 +1,6 @@
 import React from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
+import { translateBackendMessage } from "../utils/arTranslator";
 
 const ICON_MAP = {
   danger: AlertCircle,
@@ -10,9 +11,10 @@ const ICON_MAP = {
 
 export function AlertBanner({ notice, type, onClose, style, children }) {
   const resolvedType = notice?.type || type || "info";
-  const content = notice ? notice.text : children;
-  if (!content) return null;
+  const rawContent = notice ? notice.text : children;
+  if (!rawContent) return null;
 
+  const content = typeof rawContent === "string" ? translateBackendMessage(rawContent) : rawContent;
   const Icon = ICON_MAP[resolvedType] || Info;
 
   return (

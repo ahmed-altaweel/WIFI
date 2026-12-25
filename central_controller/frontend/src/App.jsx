@@ -218,6 +218,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 </span>
                 {count && (
                   <span
+                    dir="ltr"
                     className={`nav-item-count ${
                       item.id === "sessions" && navCounts.recordingActive ? "live" : ""
                     }`}
@@ -246,7 +247,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
             </span>
           </div>
           <div style={{ color: "var(--text-sidebar-muted)", marginTop: 2, fontSize: 11.5 }}>
-            المستخدم: <strong style={{ color: "var(--text-sidebar-active)" }}>{username}</strong>
+            المستخدم: <strong className="mono" dir="ltr" style={{ color: "var(--text-sidebar-active)" }}>{username}</strong>
           </div>
         </div>
       </aside>

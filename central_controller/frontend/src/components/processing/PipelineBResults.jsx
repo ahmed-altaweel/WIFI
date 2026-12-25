@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Columns, Pause, Play, RotateCcw } from "lucide-react";
 import { apiRequest } from "../../api/client";
+import { translateBackendMessage, translateFactKey, translateMethodName } from "../../utils/arTranslator";
 import { AlertBanner } from "../AlertBanner";
 import { LoadingState } from "../LoadingState";
 import { AuthorizedMedia } from "./AuthorizedMedia";
@@ -51,7 +52,7 @@ function SideBySideMethodCard({
     <div className="section-block" style={{ minWidth: 0 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <h4 className="section-title">{label}</h4>
+          <h4 className="section-title">{translateMethodName(label)}</h4>
           {methodData && (
             <span className="badge badge-neutral mono" dir="ltr">
               thr={Number(methodData.threshold || 0).toFixed(4)}
@@ -92,10 +93,10 @@ function SideBySideMethodCard({
             heatmap={heatmap?.values}
             vmax={heatmap?.max_val}
             showColorScale={true}
-            colorScaleLabel={`مقياس ${label}`}
+            colorScaleLabel={`مقياس ${translateMethodName(label)}`}
             sources={winSources}
             highlightLinks={highlightLinks}
-            title={`${label} — ${String(row?.Start || "").slice(0, 19)}`}
+            title={`${translateMethodName(label)} — ${String(row?.Start || "").slice(0, 19)}`}
             height={360}
           />
           {winSources.length > 0 ? (
@@ -305,7 +306,7 @@ function SideBySideComparisonViewer({ runId, initialMethodData = null }) {
 
       {maxLen > 0 && (
         <>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div className="viz-controls" style={{ justifyContent: "space-between" }}>
             <div className="row-actions">
               <button
                 type="button"
@@ -488,7 +489,7 @@ function LocalizationViewer({ runId, run, d }) {
             aria-pressed={viewMode === "single"}
             onClick={() => setViewMode("single")}
           >
-            العرض الفردي ({d.method})
+            العرض الفردي ({translateMethodName(d.method)})
           </button>
           <button
             type="button"
@@ -552,6 +553,7 @@ function LocalizationViewer({ runId, run, d }) {
               {countsRows.length > 1 && (
                 <input
                   type="range"
+                  aria-label="مؤشر النافذة الزمنية"
                   min={0}
                   max={countsRows.length - 1}
                   value={activeIdx}
@@ -567,10 +569,10 @@ function LocalizationViewer({ runId, run, d }) {
                   heatmap={heatmap?.values}
                   vmax={heatmap?.max_val}
                   showColorScale={true}
-                  colorScaleLabel={`مقياس ${d.method}`}
+                  colorScaleLabel={`مقياس ${translateMethodName(d.method)}`}
                   sources={winSources}
                   highlightLinks={highlightLinks}
-                  title={`خريطة ${d.method} — ${String(activeRow?.Start || "").slice(0, 19)}`}
+                  title={`خريطة ${translateMethodName(d.method)} — ${String(activeRow?.Start || "").slice(0, 19)}`}
                   height={400}
                 />
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -656,10 +658,14 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
 
   if (!stageData) return null;
   if (stageData.status === "Skipped") {
-    return <div className="alert alert-warning">تم تخطي هذه المرحلة: {stageData.reason || "غير مفعلة أو متطلب غير متاح."}</div>;
+    return (
+      <div className="alert alert-warning">
+        تم تخطي هذه المرحلة: {stageData.reason ? translateBackendMessage(stageData.reason) : "غير مفعلة أو متطلب غير متاح."}
+      </div>
+    );
   }
   if (stageData.status === "Failed") {
-    return <div className="alert alert-danger">فشلت المرحلة: {stageData.reason}</div>;
+    return <div className="alert alert-danger">فشلت المرحلة: {translateBackendMessage(stageData.reason)}</div>;
   }
 
   const d = stageData.data || {};
@@ -954,10 +960,10 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
     const mData = d.methods?.[curM];
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {availMethods.map((m) => (
             <button key={m} type="button" className={`btn btn-sm ${curM === m ? "btn-primary" : ""}`} onClick={() => setSelectedMethod(m)}>
-              {m}
+              {translateMethodName(m)}
             </button>
           ))}
         </div>
@@ -970,7 +976,7 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
                 devices={d.room?.devices || {}}
                 heatmap={mData.density_person}
                 sources={(mData.original_clusters?.rows || []).map((r) => ({ x: r.X, y: r.Y, label: r.Name, color: "#84cc16" }))}
-                title={`${curM} · كثافة PERSON والمجموعات`}
+                title={`${translateMethodName(curM)} · كثافة PERSON والمجموعات`}
                 height={360}
               />
               <HeatmapCanvas
@@ -978,7 +984,7 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
                 roomWidth={d.room?.width}
                 devices={d.room?.devices || {}}
                 heatmap={mData.density_empty}
-                title={`${curM} · كثافة EMPTY`}
+                title={`${translateMethodName(curM)} · كثافة EMPTY`}
                 height={360}
               />
             </div>
@@ -1013,10 +1019,10 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
 
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {availMethods.map((m) => (
             <button key={m} type="button" className={`btn btn-sm ${curM === m ? "btn-primary" : ""}`} onClick={() => setSelectedMethod(m)}>
-              {m} ({d.methods[m]?.track_count ?? 0} مسار)
+              {translateMethodName(m)} ({d.methods[m]?.track_count ?? 0} مسار)
             </button>
           ))}
         </div>
@@ -1027,7 +1033,7 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
               roomWidth={d.room?.width}
               devices={d.room?.devices || {}}
               tracks={groupedTracks}
-              title={`${curM} · مسارات التتبع غير المتصل (دائرة=بداية / مربع=نهاية)`}
+              title={`${translateMethodName(curM)} · مسارات التتبع غير المتصل (دائرة=بداية / مربع=نهاية)`}
               height={380}
             />
             <DataTable data={mData.metrics} title="مقاييس المسارات غير المتصلة" pageSize={10} />
@@ -1058,31 +1064,38 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
 
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {availMethods.map((m) => (
             <button key={m} type="button" className={`btn btn-sm ${curM === m ? "btn-primary" : ""}`} onClick={() => { setSelectedMethod(m); setLiveFrameIdx(0); }}>
-              {m} (مرشح: {d.methods[m]?.candidate_tracks ?? 0} · مؤكد: {d.methods[m]?.confirmed_tracks ?? 0})
+              {translateMethodName(m)} (مرشح: {d.methods[m]?.candidate_tracks ?? 0} · مؤكد: {d.methods[m]?.confirmed_tracks ?? 0})
             </button>
           ))}
         </div>
         {mData && liveTimes.length > 0 && (
           <div className="section-block">
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <div className="viz-controls">
               <button type="button" className="btn btn-sm btn-primary" onClick={() => setLivePlaying((p) => !p)}>
                 {livePlaying ? <Pause size={13} /> : <Play size={13} />} {livePlaying ? "إيقاف" : "إعادة تشغيل سببية"}
               </button>
-              <button type="button" className="btn btn-sm" onClick={() => { setLivePlaying(false); setLiveFrameIdx(0); }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="العودة إلى الإطار الأول"
+                title="العودة إلى الإطار الأول"
+                onClick={() => { setLivePlaying(false); setLiveFrameIdx(0); }}
+              >
                 <RotateCcw size={13} />
               </button>
               <input
                 type="range"
+                aria-label="مؤشر إطار التتبع اللحظي"
                 min={0}
                 max={liveTimes.length - 1}
                 value={liveFrameIdx}
                 onChange={(e) => { setLivePlaying(false); setLiveFrameIdx(Number(e.target.value)); }}
                 style={{ flex: 1 }}
               />
-              <span className="mono field-hint">{String(curT || "").slice(11, 19)} ({liveFrameIdx + 1}/{liveTimes.length})</span>
+              <span className="mono field-hint" dir="ltr">{String(curT || "").slice(11, 19)} ({liveFrameIdx + 1}/{liveTimes.length})</span>
             </div>
             <div className="grid-2" style={{ alignItems: "start" }}>
               <HeatmapCanvas
@@ -1091,7 +1104,7 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
                 devices={d.room?.devices || {}}
                 people={frameTracks.map((r) => ({ person: r.Id, x: r.X, y: r.Y, held: !r.Measured }))}
                 trails={trails}
-                title={`Online Kalman Replay — ${curM}`}
+                title={`إعادة تشغيل كالمان اللحظي — ${translateMethodName(curM)}`}
                 height={380}
               />
               <DataTable data={mData.summary} title="ملخص المسارات المؤكدة (كالمان)" pageSize={10} />
@@ -1109,15 +1122,15 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
     const curM = availMethods.includes(selectedMethod) ? selectedMethod : (availMethods[0] || "Original");
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {availMethods.map((m) => (
             <button key={m} type="button" className={`btn btn-sm ${curM === m ? "btn-primary" : ""}`} onClick={() => setSelectedMethod(m)}>
-              {m}
+              {translateMethodName(m)}
             </button>
           ))}
         </div>
         <SonarCanvas sonarData={d} methodName={curM} />
-        {d.methods?.[curM]?.table && <DataTable data={d.methods[curM].table} title={`جدول السمت ونصف القطر الهندسي (${curM})`} pageSize={12} />}
+        {d.methods?.[curM]?.table && <DataTable data={d.methods[curM].table} title={`جدول السمت ونصف القطر الهندسي (${translateMethodName(curM)})`} pageSize={12} />}
       </div>
     );
   }
@@ -1127,12 +1140,15 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div className="kv-grid">
-          {Object.entries(facts).map(([k, v]) => (
-            <div key={k} className="kv-item">
-              <span className="kv-label">{k}</span>
-              <span className="kv-value mono">{v === null || v === undefined ? "—" : typeof v === "number" ? Number(v).toFixed(4).replace(/\.?0+$/, "") : String(v)}</span>
-            </div>
-          ))}
+          {Object.entries(facts).map(([k, v]) => {
+            const label = translateFactKey(k);
+            return (
+              <div key={k} className="kv-item">
+                <span className="kv-label" title={label !== k ? k : undefined}>{label}</span>
+                <span className="kv-value mono" dir="ltr">{v === null || v === undefined ? "—" : typeof v === "number" ? Number(v).toFixed(4).replace(/\.?0+$/, "") : String(v)}</span>
+              </div>
+            );
+          })}
         </div>
         {(d.warnings || []).map((w, i) => (
           <div key={i} className="alert alert-warning">{w}</div>
