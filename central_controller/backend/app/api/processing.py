@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+import tempfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
@@ -211,6 +214,39 @@ def validate_config(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+_UPLOAD_CHUNK_BYTES = 65536
+
+
+async def _stream_upload_to_path(
+    upload: UploadFile,
+    dest_path: Path,
+    *,
+    max_file_bytes: int,
+    cumulative_bytes: int = 0,
+    max_total_bytes: Optional[int] = None,
+) -> int:
+    """Stream an UploadFile to disk in fixed-size chunks, failing immediately with 413 on overflow."""
+    written = 0
+    with open(dest_path, "wb") as out_fh:
+        while True:
+            chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_file_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"حجم الملف '{upload.filename or dest_path.name}' يتجاوز الحد المسموح به.",
+                )
+            if max_total_bytes is not None and (cumulative_bytes + written) > max_total_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail="الحجم الإجمالي للملفات المرفوعة يتجاوز الحد المسموح به.",
+                )
+            out_fh.write(chunk)
+    return written
+
+
 @router.post("/truth-upload")
 async def upload_ground_truth(
     request: Request,
@@ -218,15 +254,32 @@ async def upload_ground_truth(
     file: UploadFile = File(...),
     _admin: str = Depends(get_current_admin),
 ):
-    content = await file.read()
+    container = get_container(request)
+    staging_root = container.settings.upload_staging_dir
+    staging_root.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="vtw-gt-", dir=staging_root))
     try:
-        return get_container(request).processing_manager.save_ground_truth(experiment_id, file.filename or "truth.csv", content)
+        temp_path = temp_dir / "ground_truth.csv"
+        await _stream_upload_to_path(
+            file,
+            temp_path,
+            max_file_bytes=container.settings.max_upload_bytes,
+        )
+        return container.processing_manager.save_ground_truth_file(
+            experiment_id,
+            file.filename or "truth.csv",
+            temp_path,
+        )
+    except HTTPException:
+        raise
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @router.get("/truth-files")
@@ -254,14 +307,39 @@ async def upload_dataset_files(
     admin: str = Depends(get_current_admin),
 ):
     container = get_container(request)
-    payload_files: List[tuple[str, bytes]] = []
-    for f in files:
-        content = await f.read()
-        payload_files.append((f.filename or "dataset.csv", content))
+    max_files = max(1, int(getattr(container.settings, "max_dataset_files", 32)))
+    if len(files) > max_files:
+        raise HTTPException(
+            status_code=413,
+            detail=f"عدد الملفات المرفوعة ({len(files)}) يتجاوز الحد المسموح به ({max_files}).",
+        )
+
+    staging_root = container.settings.upload_staging_dir
+    staging_root.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="vtw-ds-", dir=staging_root))
     try:
-        exp = container.processing_manager.save_uploaded_dataset(payload_files, name=name, tz=tz)
+        staged_files: List[tuple[str, Path]] = []
+        cumulative_bytes = 0
+        max_bytes = container.settings.max_upload_bytes
+        for idx, f in enumerate(files):
+            temp_path = temp_dir / f"part_{idx}.csv"
+            written = await _stream_upload_to_path(
+                f,
+                temp_path,
+                max_file_bytes=max_bytes,
+                cumulative_bytes=cumulative_bytes,
+                max_total_bytes=max_bytes,
+            )
+            cumulative_bytes += written
+            staged_files.append((f.filename or "dataset.csv", temp_path))
+
+        exp = container.processing_manager.save_uploaded_dataset_from_paths(staged_files, name=name, tz=tz)
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
     container.audit_service.log(
         actor=admin,
         action="dataset_uploaded",

@@ -306,21 +306,30 @@ class ProcessingManager:
                 raise KeyError(f"Experiment or session '{raw_id}' not found")
         return gt_dir
 
-    def save_ground_truth(self, experiment_id: str, filename: str, content: bytes) -> Dict[str, Any]:
+    def _save_ground_truth_source(
+        self,
+        experiment_id: str,
+        filename: str,
+        *,
+        content: Optional[bytes] = None,
+        src_path: Optional[Path] = None,
+    ) -> Dict[str, Any]:
         raw_filename = (filename or "").strip()
         if not raw_filename or ".." in raw_filename or "/" in raw_filename or "\\" in raw_filename or "\x00" in raw_filename:
             raise PermissionError("اسم ملف Ground Truth غير مسموح به.")
         safe_name = Path(raw_filename).name
         if not safe_name.lower().endswith(".csv") or not Path(safe_name).stem.strip("."):
             raise ValueError("يجب أن يكون ملف Ground Truth بصيغة CSV.")
-        if not content:
+
+        size_bytes = len(content) if content is not None else (src_path.stat().st_size if src_path is not None else 0)
+        if size_bytes <= 0:
             raise ValueError("ملف Ground Truth فارغ.")
-        if len(content) > self.settings.max_upload_bytes:
+        if size_bytes > self.settings.max_upload_bytes:
             raise ValueError("حجم ملف Ground Truth يتجاوز الحد المسموح به.")
 
         gt_dir = self._resolve_ground_truth_dir(experiment_id, require_exists=True)
         try:
-            df = pd.read_csv(io.BytesIO(content))
+            df = pd.read_csv(src_path if src_path is not None else io.BytesIO(content or b""))
         except Exception as exc:
             raise ValueError(f"تعذر قراءة ملف Ground Truth بصيغة CSV: {exc}") from exc
 
@@ -334,7 +343,10 @@ class ProcessingManager:
         dest = (gt_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}").resolve()
         if not dest.is_relative_to(gt_dir):
             raise PermissionError("مسار حفظ ملف Ground Truth غير صالح.")
-        dest.write_bytes(content)
+        if src_path is not None:
+            shutil.copyfile(src_path, dest)
+        else:
+            dest.write_bytes(content or b"")
         return {
             "ground_truth_path": str(dest),
             "filename": safe_name,
@@ -344,6 +356,12 @@ class ProcessingManager:
                 p for p, ok in [(PIPELINE_A_ID, compat_a), (PIPELINE_B_ID, compat_b)] if ok
             ],
         }
+
+    def save_ground_truth(self, experiment_id: str, filename: str, content: bytes) -> Dict[str, Any]:
+        return self._save_ground_truth_source(experiment_id, filename, content=content)
+
+    def save_ground_truth_file(self, experiment_id: str, filename: str, src_path: Path) -> Dict[str, Any]:
+        return self._save_ground_truth_source(experiment_id, filename, src_path=src_path)
 
     def list_ground_truth_files(self, experiment_id: str) -> List[Dict[str, Any]]:
         gt_dir = self._resolve_ground_truth_dir(experiment_id, require_exists=True)
@@ -377,14 +395,15 @@ class ProcessingManager:
                 continue
         return files
 
-    def save_uploaded_dataset(
+    def _save_dataset_entries(
         self,
-        files: List[Tuple[str, bytes]],
+        entries: List[Tuple[str, Any]],
         *,
+        is_paths: bool,
         name: Optional[str] = None,
         tz: str = "Etc/GMT-3",
     ) -> Dict[str, Any]:
-        if not files:
+        if not entries:
             raise ValueError("يرجى اختيار ملف CSV واحد على الأقل للرفع.")
 
         datasets_root = (self.settings.data_dir / "datasets").resolve()
@@ -397,14 +416,17 @@ class ProcessingManager:
 
         saved_names: List[str] = []
         used_names: set[str] = set()
+        total_bytes = 0
         try:
-            for raw_name, content in files:
+            for raw_name, source in entries:
                 base_name = Path(raw_name or "dataset.csv").name
                 if not base_name.lower().endswith(".csv"):
                     raise ValueError(f"الملف '{base_name}' ليس بصيغة CSV صالحة.")
-                if not content:
+                size_bytes = source.stat().st_size if is_paths else len(source)
+                if size_bytes <= 0:
                     raise ValueError(f"الملف '{base_name}' فارغ.")
-                if len(content) > self.settings.max_upload_bytes:
+                total_bytes += size_bytes
+                if size_bytes > self.settings.max_upload_bytes or total_bytes > self.settings.max_upload_bytes:
                     raise ValueError(f"حجم الملف '{base_name}' يتجاوز الحد المسموح به.")
 
                 candidate_name = base_name
@@ -420,7 +442,10 @@ class ProcessingManager:
                 dest_path = (dest_dir / candidate_name).resolve()
                 if not dest_path.is_relative_to(dest_dir):
                     raise ValueError("اسم ملف غير صالح.")
-                dest_path.write_bytes(content)
+                if is_paths:
+                    shutil.move(str(source), str(dest_path))
+                else:
+                    dest_path.write_bytes(source)
 
                 info = inspect_csv_file(dest_path, tz=tz)
                 if info.get("error"):
@@ -457,6 +482,24 @@ class ProcessingManager:
             shutil.rmtree(dest_dir, ignore_errors=True)
             raise ValueError("تعذر اكتشاف التجربة بعد رفع الملفات.")
         return exp
+
+    def save_uploaded_dataset(
+        self,
+        files: List[Tuple[str, bytes]],
+        *,
+        name: Optional[str] = None,
+        tz: str = "Etc/GMT-3",
+    ) -> Dict[str, Any]:
+        return self._save_dataset_entries(files, is_paths=False, name=name, tz=tz)
+
+    def save_uploaded_dataset_from_paths(
+        self,
+        files: List[Tuple[str, Path]],
+        *,
+        name: Optional[str] = None,
+        tz: str = "Etc/GMT-3",
+    ) -> Dict[str, Any]:
+        return self._save_dataset_entries(files, is_paths=True, name=name, tz=tz)
 
     def delete_uploaded_dataset(self, experiment_id: str) -> None:
         safe_id = self._validate_single_segment(experiment_id, "معرّف مجموعة البيانات")

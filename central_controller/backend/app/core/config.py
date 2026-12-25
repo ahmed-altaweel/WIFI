@@ -40,6 +40,7 @@ class Settings:
     upload_staging_dir: Path = field(default_factory=lambda: Path(os.getenv("VTW_UPLOAD_STAGING_DIR", "data/staging")).resolve())
     processing_runs_dir: Path = field(default_factory=lambda: Path(os.getenv("VTW_PROCESSING_RUNS_DIR", "data/processing_runs")).resolve())
     max_upload_bytes: int = field(default_factory=lambda: int(os.getenv("VTW_MAX_UPLOAD_BYTES", str(512 * 1024 * 1024))))
+    max_dataset_files: int = field(default_factory=lambda: int(os.getenv("VTW_MAX_DATASET_FILES", "32")))
 
     # Auth / JWT
     jwt_secret: str = ""

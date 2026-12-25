@@ -43,6 +43,44 @@ def compute_sha256(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def _stream_ndjson_to_json_array(journal_path: Path, final_json: Path) -> int:
+    """Stream an NDJSON journal file into a pretty-printed JSON array file without buffering records in RAM."""
+    final_json.parent.mkdir(parents=True, exist_ok=True)
+    tmp = final_json.with_name(f".{final_json.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    count = 0
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as out_fh:
+            if journal_path.exists():
+                with open(journal_path, "r", encoding="utf-8") as in_fh:
+                    for raw_line in in_fh:
+                        stripped = raw_line.strip()
+                        if not stripped:
+                            continue
+                        obj = json.loads(stripped)
+                        elem = json.dumps(obj, indent=2, ensure_ascii=False)
+                        indented = "\n".join(f"  {ln}" for ln in elem.splitlines())
+                        if count == 0:
+                            out_fh.write("[\n")
+                        else:
+                            out_fh.write(",\n")
+                        out_fh.write(indented)
+                        count += 1
+            if count == 0:
+                out_fh.write("[]")
+            else:
+                out_fh.write("\n]")
+            out_fh.flush()
+            os.fsync(out_fh.fileno())
+        os.replace(tmp, final_json)
+        return count
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
 class RecordingWriterSession:
     """Handles live writing of CSV, JSON, and JSONL files for a single recording instance."""
 
@@ -55,7 +93,6 @@ class RecordingWriterSession:
         self._csv_writer = None
         self._jsonl_file = None
         self._json_journal_file = None
-        self._json_records: List[Dict[str, Any]] = []
         self._finalized = False
         self.finalize_errors: Dict[str, str] = {}
 
@@ -96,12 +133,9 @@ class RecordingWriterSession:
             self._jsonl_file.write(json.dumps(record, ensure_ascii=False) + "\n")
             self._jsonl_file.flush()
 
-        if "JSON" in self.formats:
-            rec_dict = dict(record)
-            self._json_records.append(rec_dict)
-            if self._json_journal_file is not None:
-                self._json_journal_file.write(json.dumps(rec_dict, ensure_ascii=False) + "\n")
-                self._json_journal_file.flush()
+        if "JSON" in self.formats and self._json_journal_file is not None:
+            self._json_journal_file.write(json.dumps(dict(record), ensure_ascii=False) + "\n")
+            self._json_journal_file.flush()
 
     def finalize(self) -> List[Dict[str, Any]]:
         if self._finalized:
@@ -176,7 +210,7 @@ class RecordingWriterSession:
                     self._json_journal_file.close()
                     self._json_journal_file = None
                 final_json = self.recording_dir / "RSSI.json"
-                atomic_write_text(final_json, json.dumps(self._json_records, indent=2, ensure_ascii=False))
+                _stream_ndjson_to_json_array(self.recording_dir / "RSSI.json.journal.tmp", final_json)
                 outputs.append(
                     {
                         "filename": final_json.name,
@@ -805,12 +839,19 @@ class LocalStorageManager:
             return None, 0
 
         raw_bytes = journal_tmp.read_bytes()
-        _, records = cls._parse_ndjson_lines(raw_bytes)
+        kept_lines, records = cls._parse_ndjson_lines(raw_bytes)
         if not records:
             journal_tmp.unlink(missing_ok=True)
             return None, 0
 
-        atomic_write_text(final_json, json.dumps(records, indent=2, ensure_ascii=False))
+        out_bytes = b"".join(kept_lines)
+        if out_bytes != raw_bytes:
+            with open(journal_tmp, "wb") as fh:
+                fh.write(out_bytes)
+                fh.flush()
+                os.fsync(fh.fileno())
+
+        count = _stream_ndjson_to_json_array(journal_tmp, final_json)
         journal_tmp.unlink(missing_ok=True)
         return (
             {
@@ -820,7 +861,7 @@ class LocalStorageManager:
                 "checksum": compute_sha256(final_json),
                 "size_bytes": final_json.stat().st_size,
             },
-            len(records),
+            count,
         )
 
     def recover_orphaned_recordings(self) -> List[Dict[str, Any]]:
