@@ -300,6 +300,17 @@ class ReceiverAgent:
                 self._cached_mac_address = self.scanner.mac_address()
             metrics = self.device_info.collect_metrics()
             metrics.update(self.recording_manager.get_metrics())
+            upload_snap = self.uploader.get_status_snapshot()
+            metrics["upload_queue"] = {
+                "total": int(upload_snap.get("total", 0)),
+                "pending": int(upload_snap.get("pending", 0)),
+                "retry_wait": int(upload_snap.get("retry_wait", 0)),
+                "failed": int(upload_snap.get("failed", 0)),
+                "completed": int(upload_snap.get("completed", 0)),
+                "active": bool(upload_snap.get("active", False)),
+                "current_file": upload_snap.get("current_file"),
+            }
+            metrics["last_upload_error"] = upload_snap.get("last_error")
             with self._metrics_lock:
                 self._last_metrics = dict(metrics)
             if self.comm.is_connected:

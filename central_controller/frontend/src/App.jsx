@@ -398,6 +398,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 liveProgress={liveProgress}
                 lastScanEvent={lastScanEvent}
                 lastCommandEvent={lastCommandEvent}
+                liveUploadEvent={liveUploadEvent}
                 onRefreshAll={loadAll}
                 reconnectCount={reconnectCount}
               />

@@ -613,6 +613,26 @@ const PATTERN_TRANSLATORS = [
     /^Upload checksum failed for '([^']+)' from '([^']+)'\.?$/i,
     (m) => `فشل التحقق من بصمة الملف ${isolateLtr(m[1])} من الجهاز ${isolateLtr(m[2])}.`,
   ],
+  [
+    /^Upload failed \(([^)]+)\): (.+)$/i,
+    (m) => `فشل رفع ${isolateLtr(m[1])}: ${translateSingleClause(m[2])}`,
+  ],
+  [
+    /^Authentication failed \(HTTP (\d+)\):.*$/i,
+    (m) => `فشل مصادقة الرفع (${isolateLtr(`HTTP ${m[1]}`)}): تحقّق من بيانات اعتماد الجهاز.`,
+  ],
+  [
+    /^Authorization denied \(HTTP (\d+)\):.*$/i,
+    (m) => `تم رفض صلاحية الرفع (${isolateLtr(`HTTP ${m[1]}`)}).`,
+  ],
+  [
+    /^Upload rejected by controller \(HTTP (\d+)\): (.+)$/i,
+    (m) => `رفضت وحدة التحكم الرفع (${isolateLtr(`HTTP ${m[1]}`)}): ${translateSingleClause(m[2])}`,
+  ],
+  [
+    /^Local file missing for upload: (.+)$/i,
+    (m) => `الملف المحلي للرفع مفقود: ${isolateLtr(m[1])}`,
+  ],
 ];
 
 const HAS_ARABIC_RE = /[\u0600-\u06FF]/;

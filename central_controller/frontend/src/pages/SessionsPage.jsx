@@ -37,6 +37,7 @@ import {
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { isolateLtr, translateBackendMessage } from "../utils/arTranslator";
+import { UNAVAILABLE_LABEL, extractDeviceHealth, summarizeRecordingUploadStatus } from "../utils/deviceHealth";
 import { formatDateTime, formatTime, toLocalDateTimeInput } from "../utils/formatters";
 
 const ACTIVE_REC_STATUSES = new Set(["Configuring", "Scheduled", "Recording", "Stopping"]);
@@ -53,6 +54,7 @@ export function SessionsPage({
   liveProgress,
   lastScanEvent = null,
   lastCommandEvent = null,
+  liveUploadEvent = null,
   onRefreshAll,
   reconnectCount = 0,
 }) {
@@ -60,6 +62,7 @@ export function SessionsPage({
   const [sessionSearch, setSessionSearch] = useState("");
   const [selectedSessionId, setSelectedSessionId] = useState("");
   const [recordings, setRecordings] = useState([]);
+  const [sessionUploads, setSessionUploads] = useState([]);
   const [validation, setValidation] = useState(null);
   const [showEditor, setShowEditor] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -79,6 +82,7 @@ export function SessionsPage({
   const selectedSessionIdRef = useRef(selectedSessionId);
   selectedSessionIdRef.current = selectedSessionId;
   const recordingsReqRef = useRef(0);
+  const uploadsReqRef = useRef(0);
   const networksReqSeqRef = useRef({});
   const editorOpenSeqRef = useRef(0);
   const scanTimersRef = useRef({});
@@ -139,6 +143,24 @@ export function SessionsPage({
     }
   }, []);
 
+  const loadSessionUploads = useCallback(async (sessId) => {
+    if (!sessId) {
+      setSessionUploads([]);
+      return;
+    }
+    const reqId = ++uploadsReqRef.current;
+    try {
+      const rows = await apiRequest(`/api/uploads?session_id=${encodeURIComponent(sessId)}`);
+      if (uploadsReqRef.current === reqId && selectedSessionIdRef.current === sessId) {
+        setSessionUploads(Array.isArray(rows) ? rows : []);
+      }
+    } catch {
+      if (uploadsReqRef.current === reqId && selectedSessionIdRef.current === sessId) {
+        setSessionUploads([]);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     loadSessions({ preserveNotice: true });
   }, [loadSessions]);
@@ -150,18 +172,37 @@ export function SessionsPage({
       loadSessions({ preserveNotice: true });
       if (selectedSessionId) {
         loadRecordings(selectedSessionId);
+        loadSessionUploads(selectedSessionId);
       }
     }
-  }, [reconnectCount, selectedSessionId, loadSessions, loadRecordings]);
+  }, [reconnectCount, selectedSessionId, loadSessions, loadRecordings, loadSessionUploads]);
 
   useEffect(() => {
     if (selectedSessionId) {
       loadRecordings(selectedSessionId);
+      loadSessionUploads(selectedSessionId);
       setValidation(null);
       setQualityReport(null);
       setQualityError("");
+    } else {
+      setSessionUploads([]);
     }
-  }, [selectedSessionId, loadRecordings]);
+  }, [selectedSessionId, loadRecordings, loadSessionUploads]);
+
+  useEffect(() => {
+    if (!liveUploadEvent || !selectedSessionId) return;
+    if (liveUploadEvent.session_id && liveUploadEvent.session_id !== selectedSessionId) return;
+    const { _ts, ...patch } = liveUploadEvent;
+    if (patch.upload_id) {
+      setSessionUploads((prev) => {
+        const idx = prev.findIndex((u) => u.upload_id === patch.upload_id);
+        if (idx === -1) return [patch, ...prev];
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...patch };
+        return next;
+      });
+    }
+  }, [liveUploadEvent, selectedSessionId]);
 
   useEffect(() => {
     if (!liveProgress) return;
@@ -192,9 +233,10 @@ export function SessionsPage({
       loadSessions({ preserveNotice: true });
       if (liveProgress.session_id === selectedSessionId) {
         loadRecordings(selectedSessionId);
+        loadSessionUploads(selectedSessionId);
       }
     }
-  }, [liveProgress, selectedSessionId, loadRecordings, loadSessions]);
+  }, [liveProgress, selectedSessionId, loadRecordings, loadSessionUploads, loadSessions]);
 
   const clearScanForDevice = useCallback((devId) => {
     if (scanTimersRef.current[devId]) {
@@ -1088,6 +1130,7 @@ export function SessionsPage({
                         <th>الشبكات المختارة</th>
                         <th>آخر تسجيل</th>
                         <th>الحالة</th>
+                        <th>حالة الرفع</th>
                         <th>عدد القياسات</th>
                         <th>آخر RSSI</th>
                         <th>التحكم</th>
@@ -1096,8 +1139,10 @@ export function SessionsPage({
                     <tbody>
                       {currentSession.selected_receivers.map((devId) => {
                         const dev = devices.find((d) => d.device_id === devId);
+                        const devHealth = extractDeviceHealth(dev);
                         const targets = currentSession.network_selections?.[devId] || [];
                         const rec = latestRecordingByDevice[devId];
+                        const recUpload = summarizeRecordingUploadStatus(rec, sessionUploads, dev);
                         const isRecActive = rec && ACTIVE_REC_STATUSES.has(rec.status);
                         return (
                           <tr key={devId}>
@@ -1106,6 +1151,29 @@ export function SessionsPage({
                                 {devId}
                               </div>
                               <StatusBadge status={dev?.online ? "Connected" : "Offline"} />
+                              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+                                الطابور:{" "}
+                                {devHealth.hasUploadQueue
+                                  ? `انتظار ${devHealth.queuedTotal} • مكتمل ${devHealth.queue.completed}${devHealth.queue.failed > 0 ? ` • فشل ${devHealth.queue.failed}` : ""}`
+                                  : UNAVAILABLE_LABEL}
+                              </div>
+                              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                                الساعة: {devHealth.clockLabel} • القرص:{" "}
+                                <span
+                                  className="mono"
+                                  dir="ltr"
+                                  style={devHealth.diskLow ? { color: "var(--warning)", fontWeight: 600 } : undefined}
+                                >
+                                  {devHealth.diskLabel}
+                                </span>
+                              </div>
+                              {devHealth.uploadErrorText && (
+                                <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 2 }} title={devHealth.uploadErrorText}>
+                                  {devHealth.uploadErrorText.length > 40
+                                    ? `${devHealth.uploadErrorText.slice(0, 40)}...`
+                                    : devHealth.uploadErrorText}
+                                </div>
+                              )}
                             </td>
                             <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                               {targets.length === 0
@@ -1120,6 +1188,23 @@ export function SessionsPage({
                               {rec?.error_message && (
                                 <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 3 }}>
                                   {translateBackendMessage(rec.error_message)}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ fontSize: 11.5 }}>
+                              {recUpload.badgeStatus ? (
+                                <div style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "flex-start" }}>
+                                  <StatusBadge status={recUpload.badgeStatus} />
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{recUpload.label}</span>
+                                </div>
+                              ) : (
+                                <span style={{ color: "var(--text-muted)" }}>{recUpload.label}</span>
+                              )}
+                              {recUpload.errorText && (
+                                <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 2 }} title={recUpload.errorText}>
+                                  {recUpload.errorText.length > 40
+                                    ? `${recUpload.errorText.slice(0, 40)}...`
+                                    : recUpload.errorText}
                                 </div>
                               )}
                             </td>
@@ -1167,6 +1252,7 @@ export function SessionsPage({
                           <th>معرف التسجيل</th>
                           <th>الجهاز</th>
                           <th>الحالة</th>
+                          <th>حالة الرفع</th>
                           <th>العينات</th>
                           <th>بدء التسجيل</th>
                           <th>انتهاء التسجيل</th>
@@ -1174,11 +1260,31 @@ export function SessionsPage({
                         </tr>
                       </thead>
                       <tbody>
-                        {recordings.map((r) => (
+                        {recordings.map((r) => {
+                          const dev = devices.find((d) => d.device_id === r.device_id);
+                          const recUpload = summarizeRecordingUploadStatus(r, sessionUploads, dev);
+                          return (
                           <tr key={r.recording_id}>
                             <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>{r.recording_id}</td>
                             <td className="mono" dir="ltr">{r.device_id}</td>
                             <td><StatusBadge status={r.status} /></td>
+                            <td style={{ fontSize: 11.5 }}>
+                              {recUpload.badgeStatus ? (
+                                <div style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "flex-start" }}>
+                                  <StatusBadge status={recUpload.badgeStatus} />
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{recUpload.label}</span>
+                                </div>
+                              ) : (
+                                <span style={{ color: "var(--text-muted)" }}>{recUpload.label}</span>
+                              )}
+                              {recUpload.errorText && (
+                                <div style={{ color: "var(--danger)", fontSize: 11, marginTop: 2 }} title={recUpload.errorText}>
+                                  {recUpload.errorText.length > 40
+                                    ? `${recUpload.errorText.slice(0, 40)}...`
+                                    : recUpload.errorText}
+                                </div>
+                              )}
+                            </td>
                             <td className="mono" dir="ltr">{r.measurement_count}</td>
                             <td className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
                               {r.started_at ? formatDateTime(r.started_at) : "—"}
@@ -1190,7 +1296,8 @@ export function SessionsPage({
                               {r.error_message ? translateBackendMessage(r.error_message) : "—"}
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

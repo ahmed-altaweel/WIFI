@@ -22,6 +22,7 @@ import { PageToolbar } from "../components/PageToolbar";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { translateBackendMessage } from "../utils/arTranslator";
+import { UNAVAILABLE_LABEL, extractDeviceHealth } from "../utils/deviceHealth";
 import { copyToClipboard, formatDateTime, formatRelativeTime } from "../utils/formatters";
 
 export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
@@ -41,6 +42,10 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
   const selectedDevice = useMemo(
     () => devices.find((d) => d.device_id === selectedDeviceId) || null,
     [devices, selectedDeviceId]
+  );
+  const selectedHealth = useMemo(
+    () => (selectedDevice ? extractDeviceHealth(selectedDevice) : null),
+    [selectedDevice]
   );
 
   const filteredDevices = useMemo(() => {
@@ -305,13 +310,16 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                   <th>الإصدار</th>
                   <th>حالة الاتصال</th>
                   <th>النشاط / التسجيل</th>
+                  <th>صحة الجهاز والرفع</th>
                   <th>آخر نبضة</th>
                   <th>آخر مسح</th>
                   <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredDevices.map((d) => (
+                {filteredDevices.map((d) => {
+                  const health = extractDeviceHealth(d);
+                  return (
                   <tr key={d.device_id} style={!d.online ? { opacity: 0.76 } : undefined}>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
@@ -350,6 +358,45 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                         <div className="mono" dir="ltr" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
                           {d.metrics?.measurement_count ?? 0} عينة
                           {d.metrics?.last_rssi_dbm != null ? ` • ${d.metrics.last_rssi_dbm} dBm` : ""}
+                        </div>
+                      )}
+                    </td>
+                    <td style={{ fontSize: 11.5, minWidth: 190 }}>
+                      <div>
+                        <span style={{ color: "var(--text-muted)" }}>الطابور: </span>
+                        {!health.hasUploadQueue ? (
+                          <span style={{ color: "var(--text-muted)" }}>{UNAVAILABLE_LABEL}</span>
+                        ) : (
+                          <span>
+                            انتظار <strong>{health.queuedTotal}</strong> • مكتمل{" "}
+                            <strong>{health.queue.completed}</strong>
+                            {health.queue.failed > 0 && (
+                              <span style={{ color: "var(--danger)", fontWeight: 600 }}>
+                                {" "}• فشل {health.queue.failed}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ color: "var(--text-muted)", fontSize: 11, marginTop: 2 }}>
+                        الساعة: <span>{health.clockLabel}</span> • القرص:{" "}
+                        <span
+                          className="mono"
+                          dir="ltr"
+                          style={health.diskLow ? { color: "var(--warning)", fontWeight: 600 } : undefined}
+                        >
+                          {health.diskLabel}
+                        </span>
+                      </div>
+                      {health.uploadErrorText && (
+                        <div
+                          style={{ color: "var(--danger)", fontSize: 11, marginTop: 2 }}
+                          title={health.uploadErrorText}
+                        >
+                          خطأ الرفع:{" "}
+                          {health.uploadErrorText.length > 42
+                            ? `${health.uploadErrorText.slice(0, 42)}...`
+                            : health.uploadErrorText}
                         </div>
                       )}
                     </td>
@@ -431,7 +478,8 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -583,49 +631,55 @@ export function DevicesPage({ devices, onRefresh, onOpenNetworks }) {
             </div>
             <div className="kv-item">
               <div className="kv-label">مصدر ومزامنة الساعة</div>
-              <div className="kv-value mono" dir="ltr">
-                {selectedDevice.metrics?.clock_source || "—"}{" "}
-                {selectedDevice.metrics?.clock_offset_seconds != null
-                  ? `(${selectedDevice.metrics.clock_offset_seconds}s)`
-                  : ""}
-              </div>
+              <div className="kv-value">{selectedHealth?.clockLabel || UNAVAILABLE_LABEL}</div>
             </div>
           </div>
 
-          {selectedDevice.metrics && Object.keys(selectedDevice.metrics).length > 0 && (
-            <div className="section-block">
-              <div className="section-title">القياسات الفورية وموارد الجهاز</div>
-              <div className="kv-grid">
-                {selectedDevice.metrics.cpu_percent != null && (
-                  <div className="kv-item">
-                    <div className="kv-label">استهلاك المعالج</div>
-                    <div className="kv-value mono">{selectedDevice.metrics.cpu_percent}%</div>
-                  </div>
-                )}
-                {selectedDevice.metrics.memory_percent != null && (
-                  <div className="kv-item">
-                    <div className="kv-label">استهلاك الذاكرة</div>
-                    <div className="kv-value mono">{selectedDevice.metrics.memory_percent}%</div>
-                  </div>
-                )}
-                {selectedDevice.metrics.disk_free_mb != null && (
-                  <div className="kv-item">
-                    <div className="kv-label">المساحة الحرة المتاحة</div>
-                    <div className="kv-value mono">{selectedDevice.metrics.disk_free_mb} MB</div>
-                  </div>
-                )}
+          <div className="section-block">
+            <div className="section-title">صحة الجهاز وطابور الرفع</div>
+            <div className="kv-grid">
+              <div className="kv-item">
+                <div className="kv-label">حالة طابور الرفع</div>
+                <div className="kv-value">{selectedHealth?.queueLabel || UNAVAILABLE_LABEL}</div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">آخر خطأ في الرفع</div>
+                <div
+                  className="kv-value"
+                  style={selectedHealth?.uploadErrorText ? { color: "var(--danger)" } : undefined}
+                >
+                  {selectedHealth?.uploadErrorLabel || UNAVAILABLE_LABEL}
+                </div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">المساحة الحرة المتاحة</div>
+                <div className="kv-value mono" dir="ltr">
+                  {selectedHealth?.diskLabel || UNAVAILABLE_LABEL}
+                </div>
+              </div>
+              {selectedDevice.metrics?.cpu_percent != null && (
                 <div className="kv-item">
-                  <div className="kv-label">قياسات الجلسة الحالية</div>
-                  <div className="kv-value mono">
-                    {selectedDevice.metrics.measurement_count ?? 0}
-                    {selectedDevice.metrics.last_rssi_dbm != null
-                      ? ` • ${selectedDevice.metrics.last_rssi_dbm} dBm`
-                      : ""}
-                  </div>
+                  <div className="kv-label">استهلاك المعالج</div>
+                  <div className="kv-value mono">{selectedDevice.metrics.cpu_percent}%</div>
+                </div>
+              )}
+              {selectedDevice.metrics?.memory_percent != null && (
+                <div className="kv-item">
+                  <div className="kv-label">استهلاك الذاكرة</div>
+                  <div className="kv-value mono">{selectedDevice.metrics.memory_percent}%</div>
+                </div>
+              )}
+              <div className="kv-item">
+                <div className="kv-label">قياسات الجلسة الحالية</div>
+                <div className="kv-value mono">
+                  {selectedDevice.metrics?.measurement_count ?? 0}
+                  {selectedDevice.metrics?.last_rssi_dbm != null
+                    ? ` • ${selectedDevice.metrics.last_rssi_dbm} dBm`
+                    : ""}
                 </div>
               </div>
             </div>
-          )}
+          </div>
         </Modal>
       )}
 
