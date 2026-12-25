@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Building2, CheckCircle2, ChevronDown, ChevronUp, Copy, GitCompare, Plus, RotateCcw, Save, SlidersHorizontal, Trash2, Upload, Wand2 } from "lucide-react";
 import { translateBackendMessage, translatePipelineName, translateStageName } from "../../utils/arTranslator";
-import { HeatmapCanvas } from "./HeatmapCanvas";
 import { ConfirmModal } from "../ConfirmModal";
 import { Modal } from "../Modal";
+import { RoomGeometryEditor } from "./RoomGeometryEditor";
 import { SignalTimelineSelector } from "./SignalTimelineSelector";
 import {
   countModifiedRunConfigStages,
@@ -180,141 +180,6 @@ function setNested(obj, path, value) {
   }
   cur[parts[parts.length - 1]] = value;
   return copy;
-}
-
-function DeviceCoordinatesEditor({
-  devices = {},
-  roomLength = 5,
-  roomWidth = 8,
-  detectedTransmitters = [],
-  detectedReceivers = [],
-  onSyncFromData = null,
-  onChange,
-}) {
-  const [newName, setNewName] = useState("");
-  const safeDevices = devices || {};
-  const entries = Object.entries(safeDevices);
-
-  const isTxDevice = (name) =>
-    (detectedTransmitters || []).includes(name) ||
-    (!(detectedReceivers || []).includes(name) && /^tx/i.test(name));
-
-  const updateCoord = (name, axisIdx, numVal) => {
-    const next = structuredClone(safeDevices);
-    const cur = Array.isArray(next[name]) ? [...next[name]] : [0, 0];
-    cur[axisIdx] = numVal;
-    next[name] = cur;
-    onChange(next);
-  };
-
-  const removeDev = (name) => {
-    const next = structuredClone(safeDevices);
-    delete next[name];
-    onChange(next);
-  };
-
-  const addDev = () => {
-    const clean = newName.trim().toUpperCase();
-    if (!clean || safeDevices[clean]) return;
-    onChange({ ...safeDevices, [clean]: [0, 0] });
-    setNewName("");
-  };
-
-  return (
-    <div className="grid-2" style={{ alignItems: "start" }}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <div className="table-wrap" style={{ maxHeight: 330, overflowY: "auto" }}>
-          <table>
-            <thead>
-              <tr>
-                <th>الجهاز</th>
-                <th>النوع</th>
-                <th>X (م)</th>
-                <th>Y (م)</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="field-hint" style={{ textAlign: "center", padding: 14 }}>
-                    لا توجد أجهزة مستخلصة من البيانات المحددة حالياً. اختر تجربة أو حدد ملفات قياس أو أضف جهازاً يدوياً.
-                  </td>
-                </tr>
-              ) : (
-                entries.map(([name, coords]) => {
-                  const tx = isTxDevice(name);
-                  return (
-                    <tr key={name}>
-                      <td className="mono" dir="ltr" style={{ fontWeight: 700 }}>{name}</td>
-                      <td>
-                        <span className={`badge ${tx ? "badge-warning" : "badge-info"}`}>
-                          {tx ? "مرسل TX" : "مستقبل RX"}
-                        </span>
-                      </td>
-                      <td>
-                        <DraftNumberInput
-                          className="input mono"
-                          style={{ width: 82, padding: "4px 6px" }}
-                          value={coords?.[0] ?? 0}
-                          onCommit={(v) => updateCoord(name, 0, v)}
-                        />
-                      </td>
-                      <td>
-                        <DraftNumberInput
-                          className="input mono"
-                          style={{ width: 82, padding: "4px 6px" }}
-                          value={coords?.[1] ?? 0}
-                          onCommit={(v) => updateCoord(name, 1, v)}
-                        />
-                      </td>
-                      <td>
-                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => removeDev(name)} title="حذف" aria-label={`حذف ${name}`}>
-                          <Trash2 size={13} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-          <input
-            className="input mono"
-            dir="ltr"
-            style={{ flex: "1 1 150px" }}
-            placeholder="مثلاً TX1 أو RX1"
-            aria-label="اسم الجهاز الجديد"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          <button type="button" className="btn btn-sm" onClick={addDev}>
-            <Plus size={13} /> إضافة جهاز
-          </button>
-          {onSyncFromData && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={onSyncFromData}
-              title="استعادة قائمة الأجهزة المستخلصة من البيانات المرفوعة أو ملفات الاستقبال المحددة"
-            >
-              <RotateCcw size={13} /> مزامنة من البيانات
-            </button>
-          )}
-        </div>
-      </div>
-      <HeatmapCanvas
-        roomLength={Number(roomLength) || 5}
-        roomWidth={Number(roomWidth) || 8}
-        devices={devices}
-        txDevices={detectedTransmitters}
-        title="معاينة هندسة الغرفة والأجهزة"
-        height={330}
-      />
-    </div>
-  );
 }
 
 export function ConfigConfigurator({
@@ -511,12 +376,15 @@ export function ConfigConfigurator({
             )}
           </div>
           <div className="field-hint" style={{ marginBottom: 8 }}>{p.description}</div>
-          <DeviceCoordinatesEditor
+          <RoomGeometryEditor
             devices={val || {}}
             roomLength={config.room_length}
             roomWidth={config.room_width}
+            cellSize={config.cell_size}
             detectedTransmitters={detectedDeviceInfo?.transmitters || []}
             detectedReceivers={detectedDeviceInfo?.receivers || []}
+            corridorWidthDefault={Number(config.spatial_sigma || config.improved?.sigma || 0.45)}
+            frequencyGhzDefault={Number(config.improved?.frequency_ghz || 2.4)}
             onSyncFromData={onSyncDevices}
             onChange={(nextDevs) => onChange(setNested(config, p.key, nextDevs))}
           />
