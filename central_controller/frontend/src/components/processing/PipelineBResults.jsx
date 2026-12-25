@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Columns, Pause, Play, RotateCcw } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Columns, Pause, Play, RotateCcw } from "lucide-react";
 import { apiRequest } from "../../api/client";
-import { translateBackendMessage, translateFactKey, translateMethodName } from "../../utils/arTranslator";
+import { translateBackendMessage, translateFactKey, translateMethodName, translateStageName } from "../../utils/arTranslator";
 import { AlertBanner } from "../AlertBanner";
 import { LoadingState } from "../LoadingState";
 import { AuthorizedMedia } from "./AuthorizedMedia";
@@ -9,6 +9,166 @@ import { DataTable } from "./DataTable";
 import { HeatmapCanvas } from "./HeatmapCanvas";
 import { LineChartSvg, MatrixHeatmapSvg } from "./LineChartSvg";
 import { SonarCanvas } from "./SonarCanvas";
+
+export const PIPELINE_B_STAGE_GROUPS = [
+  {
+    id: "data",
+    label: "البيانات",
+    stageIds: ["load_data", "raw_analysis", "preprocessing"],
+  },
+  {
+    id: "analysis",
+    label: "التحليل",
+    stageIds: [
+      "signal_analysis",
+      "link_quality_analysis",
+      "window_analysis",
+      "reference_analysis",
+      "detection_analysis",
+      "diagnostics",
+      "pca",
+      "nmf",
+    ],
+  },
+  {
+    id: "localization",
+    label: "التوطين",
+    stageIds: [
+      "original_localization",
+      "improved_localization",
+      "localization_comparison",
+      "parameter_sweep",
+      "spatial_analysis",
+      "export_windows",
+    ],
+  },
+  {
+    id: "tracking",
+    label: "التتبع",
+    stageIds: ["offline_tracking", "live_tracking", "sonar_visualization"],
+  },
+  {
+    id: "report",
+    label: "التقرير",
+    stageIds: ["final_report"],
+  },
+];
+
+export function getStageGroupId(stageId) {
+  for (const grp of PIPELINE_B_STAGE_GROUPS) {
+    if (grp.stageIds.includes(stageId)) return grp.id;
+  }
+  return "report";
+}
+
+export function groupPipelineBStages(stages = []) {
+  const byId = new Map();
+  for (const grp of PIPELINE_B_STAGE_GROUPS) {
+    byId.set(grp.id, { ...grp, stages: [] });
+  }
+  for (const st of stages || []) {
+    const gid = getStageGroupId(st.stage_id);
+    byId.get(gid).stages.push(st);
+  }
+  return PIPELINE_B_STAGE_GROUPS.map((g) => byId.get(g.id)).filter((g) => g.stages.length > 0);
+}
+
+export function PipelineBStageSelector({ stages = [], activeStageId = "", onSelectStage }) {
+  const groups = useMemo(() => groupPipelineBStages(stages), [stages]);
+  const activeGroupFromStage = useMemo(() => getStageGroupId(activeStageId), [activeStageId]);
+  const [selectedGroupId, setSelectedGroupId] = useState(activeGroupFromStage);
+
+  useEffect(() => {
+    if (activeStageId) {
+      setSelectedGroupId(getStageGroupId(activeStageId));
+    }
+  }, [activeStageId]);
+
+  const activeGroup = groups.find((g) => g.id === selectedGroupId) || groups[0] || null;
+  if (!activeGroup) return null;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div className="stage-group-tabs" role="tablist" aria-label="مجموعات مراحل المعالجة">
+        {groups.map((grp) => {
+          const isCurrentGroup = grp.id === activeGroup.id;
+          const completedCnt = grp.stages.filter((s) => s.status === "Completed").length;
+          const hasFailed = grp.stages.some((s) => s.status === "Failed");
+          const hasRunning = grp.stages.some((s) => s.status === "Running");
+          return (
+            <button
+              key={grp.id}
+              type="button"
+              role="tab"
+              aria-selected={isCurrentGroup}
+              className={`pill-tab ${isCurrentGroup ? "active" : ""}`}
+              style={{
+                borderColor: hasFailed && !isCurrentGroup ? "var(--danger)" : undefined,
+              }}
+              onClick={() => {
+                setSelectedGroupId(grp.id);
+                if (!grp.stages.some((s) => s.stage_id === activeStageId)) {
+                  const target =
+                    grp.stages.find((s) => s.status === "Completed") ||
+                    grp.stages.find((s) => s.status !== "Pending") ||
+                    grp.stages[0];
+                  if (target && typeof onSelectStage === "function") {
+                    onSelectStage(target.stage_id);
+                  }
+                }
+              }}
+            >
+              {hasRunning && <span className="status-dot pulse" aria-hidden="true" />}
+              <span>{grp.label}</span>
+              <span
+                className="mono"
+                dir="ltr"
+                style={{
+                  fontSize: 10.5,
+                  opacity: 0.9,
+                  padding: "0 5px",
+                  borderRadius: 999,
+                  background: isCurrentGroup ? "rgba(255,255,255,0.22)" : "var(--bg-surface-2)",
+                }}
+              >
+                {completedCnt}/{grp.stages.length}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {activeGroup.stages.map((st) => {
+          const active = st.stage_id === activeStageId;
+          const stageLabel = translateStageName(st.stage_id, st.stage_name);
+          return (
+            <button
+              key={st.stage_id}
+              type="button"
+              onClick={() => onSelectStage?.(st.stage_id)}
+              className={`btn btn-sm ${active ? "btn-primary" : ""}`}
+              style={{
+                opacity: st.status === "Skipped" ? 0.65 : 1,
+                borderColor:
+                  st.status === "Failed"
+                    ? "var(--danger)"
+                    : st.status === "Completed" && !active
+                      ? "var(--success)"
+                      : undefined,
+              }}
+              title={st.reason ? translateBackendMessage(st.reason) : stageLabel}
+            >
+              <span className="mono" dir="ltr">{st.stage_order}.</span>
+              <span>{stageLabel}</span>
+              {st.status === "Completed" && <CheckCircle2 size={12} />}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function extractHighlightLinks(winSources, linkNames = []) {
   const out = [];

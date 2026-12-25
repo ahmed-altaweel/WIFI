@@ -30,7 +30,7 @@ import { ConfigConfigurator } from "../components/processing/ConfigConfigurator"
 import { DataTable } from "../components/processing/DataTable";
 import { evaluateRunPreflight } from "../components/processing/preflight";
 import { PipelineAResults } from "../components/processing/PipelineAResults";
-import { PipelineBResults } from "../components/processing/PipelineBResults";
+import { PipelineBResults, PipelineBStageSelector } from "../components/processing/PipelineBResults";
 import { useNotice } from "../hooks/useNotice";
 import { translateBackendMessage, translatePipelineName, translateStageName } from "../utils/arTranslator";
 import { formatBytes, formatDateTime } from "../utils/formatters";
@@ -1355,30 +1355,38 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                     <div className="alert alert-danger">{translateBackendMessage(runDetail.error_message)}</div>
                   )}
 
-                  {/* Stage selector pills */}
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {(runDetail.stages || []).map((st) => {
-                      const active = st.stage_id === activeStageId;
-                      const stageLabel = translateStageName(st.stage_id, st.stage_name);
-                      return (
-                        <button
-                          key={st.stage_id}
-                          type="button"
-                          onClick={() => setActiveStageId(st.stage_id)}
-                          className={`btn btn-sm ${active ? "btn-primary" : ""}`}
-                          style={{
-                            opacity: st.status === "Skipped" ? 0.65 : 1,
-                            borderColor: st.status === "Failed" ? "var(--danger)" : st.status === "Completed" && !active ? "var(--success)" : undefined,
-                          }}
-                          title={st.reason ? translateBackendMessage(st.reason) : stageLabel}
-                        >
-                          <span className="mono" dir="ltr">{st.stage_order}.</span>
-                          <span>{stageLabel}</span>
-                          {st.status === "Completed" && <CheckCircle2 size={12} />}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {/* Stage selector: 5 Arabic groups for Pipeline B (21 stages), flat pills for Pipeline A (5 stages) */}
+                  {runDetail.pipeline_id === "pipeline_b_comprehensive" && (runDetail.stages || []).length > 0 ? (
+                    <PipelineBStageSelector
+                      stages={runDetail.stages || []}
+                      activeStageId={activeStageId}
+                      onSelectStage={setActiveStageId}
+                    />
+                  ) : (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {(runDetail.stages || []).map((st) => {
+                        const active = st.stage_id === activeStageId;
+                        const stageLabel = translateStageName(st.stage_id, st.stage_name);
+                        return (
+                          <button
+                            key={st.stage_id}
+                            type="button"
+                            onClick={() => setActiveStageId(st.stage_id)}
+                            className={`btn btn-sm ${active ? "btn-primary" : ""}`}
+                            style={{
+                              opacity: st.status === "Skipped" ? 0.65 : 1,
+                              borderColor: st.status === "Failed" ? "var(--danger)" : st.status === "Completed" && !active ? "var(--success)" : undefined,
+                            }}
+                            title={st.reason ? translateBackendMessage(st.reason) : stageLabel}
+                          >
+                            <span className="mono" dir="ltr">{st.stage_order}.</span>
+                            <span>{stageLabel}</span>
+                            {st.status === "Completed" && <CheckCircle2 size={12} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Active Stage Results Panel */}
