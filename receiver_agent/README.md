@@ -65,8 +65,11 @@ chmod +x scripts/install_linux.sh scripts/start_agent.sh
 ## 4. Resilience, Local Storage & Logs
 
 - Recordings are saved locally in `ReceiverData/<Session_ID>/<Recording_ID>/` (`RSSI.csv`/`JSON`/`JSONL`, `Schema.json`, `Recording_Metadata.json`).
-- If the Central Controller temporarily disconnects, recording continues uninterrupted locally and pending uploads retry automatically with exponential backoff once connectivity returns.
+- JSON-only recordings journal rows incrementally to disk (`RSSI.json.journal.tmp`) and finalize via streaming NDJSON-to-JSON conversion so memory remains bounded on long sessions and interrupted recordings recover automatically on agent startup.
+- If the Central Controller temporarily disconnects, recording continues uninterrupted locally and pending uploads retry automatically with error classification (pausing permanent `401`/`403`/`400`/`422` errors with manual retry, re-initializing on offset/checksum conflicts, and archiving completed manifests).
 - Local files are never discarded until the Controller confirms SHA-256 integrity.
+- Heartbeats report `active_recording_id`, `active_session_id`, `clock_source`, `disk_free_bytes`, `upload_queue` counts (`total`, `pending`, `retry_wait`, `failed`, `completed`, `active`, `current_file`), and `last_upload_error`.
+- `agent_config.json` is written atomically with restricted file permissions (`0o600` on POSIX), and `device_token` is masked by default in the Tkinter GUI.
 - Agent logs: `receiver_agent/logs/receiver_agent.log` (rotating).
 
 ## 5. Troubleshooting

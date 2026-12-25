@@ -13,6 +13,15 @@ This workspace contains **two completely independent applications** communicatin
 
 ## Protocol & Testing
 
-- **[`docs/PROTOCOL_CONTRACT.md`](docs/PROTOCOL_CONTRACT.md)** — Network protocol, MQTT topic ACLs, Data Schema JSON contract, and HTTP upload API specification.
-- **`receiver_agent/tests/`** — Standalone unit tests for the Receiver Agent.
+- **[`docs/PROTOCOL_CONTRACT.md`](docs/PROTOCOL_CONTRACT.md)** — Network protocol, MQTT topic ACLs, Data Schema JSON contract, header-only REST auth, WebSocket first-frame auth, and HTTP upload/analytical APIs.
+- **[`docs/PROCESSING_PIPELINES.md`](docs/PROCESSING_PIPELINES.md)** — Protected scientific processing pipelines (`Pipeline A: V5` and `Pipeline B: Comprehensive`) and regression baseline inventory.
+- **`central_controller/backend/tests/`** — Backend unit, security, Stage 4A analytical, and 10 golden localization regression tests.
+- **`central_controller/frontend/tests/`** — Frontend unit & component tests (including Stage 2 UX, Stage 3 Arabic RTL localization, Stage 4A, and Stage 4B Run Comparison & Offline Arabic PDF Report).
+- **`receiver_agent/tests/`** — Standalone unit tests & acquisition byte-parity baselines for the Receiver Agent.
 - **`integration_tests/`** — Cross-application integration tests verifying end-to-end communication over live MQTT + HTTP.
+
+## Key Capabilities
+
+- **Distributed Acquisition & Resilient Recovery:** Remote Wi-Fi RSSI recording, crash-safe JSON disk journaling and orphan recovery, chunked SHA-256 uploads, reconnect reconciliation (`VTW_RECONCILE_GRACE_SECONDS`), and live device health telemetry (`upload_queue`, `clock_source`, `disk_free_bytes`, `last_upload_error`).
+- **Hardened Authentication & Provisioning:** Header-only REST JWT (`Authorization: Bearer`), WebSocket first-frame auth (`{"type":"auth","token":"..."}`), login attempt throttling, log token redaction, and LAN address advertisement (`VTW_ADVERTISED_HOST`, `VTW_ADVERTISED_URL`).
+- **Analytical & Offline Reporting Suite:** Reusable Room Profiles (`/api/room-profiles`), Post-Recording Quality Checker (`min_valid_links=18` readiness), Live Click-to-Map Ground Truth Logger, Side-by-Side Run Comparison (`Run A` vs `Run B` config diff, metrics delta, and synchronized Inferno heatmaps), and Offline Arabic Print-to-PDF Report (`تقرير PDF عربي`) with prominent inference-limitations documentation.
