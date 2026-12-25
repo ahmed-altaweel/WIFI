@@ -17,6 +17,7 @@ import { apiRequest } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
+import { LiveGroundTruthLogger } from "../components/LiveGroundTruthLogger";
 import { Modal } from "../components/Modal";
 import { PageToolbar } from "../components/PageToolbar";
 import { QualityReportPanel } from "../components/QualityReportPanel";
@@ -785,6 +786,12 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                   setQualityReport(null);
                   setQualityError("");
                 }}
+              />
+
+              <LiveGroundTruthLogger
+                session={currentSession}
+                isRecording={currentSession.status === "Recording" || hasActiveRecordings}
+                reconnectCount={reconnectCount}
               />
 
               {validation && (

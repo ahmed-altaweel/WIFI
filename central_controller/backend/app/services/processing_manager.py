@@ -26,6 +26,7 @@ from app.database.models_orm import (
     ProcessingStageResultORM,
 )
 from app.database.repositories.processing_repo import ProcessingRepository
+from app.database.repositories.session_repo import SessionRepository
 from app.processing.pipeline_a.engine import PipelineAExecutor, compute_v5_heatmap
 from app.processing.pipeline_b.engine import PipelineBExecutor
 from app.processing.pipeline_b.math_core import heat_from, proposed_heat
@@ -265,21 +266,52 @@ class ProcessingManager:
                     )
         return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings, "normalized_config": normalized}
 
+    def _resolve_ground_truth_dir(self, experiment_id: str, *, require_exists: bool = True) -> Path:
+        raw_id = (experiment_id or "").strip()
+        if not raw_id:
+            raise ValueError("معرّف التجربة مطلوب.")
+        if raw_id in (".", "..") or ".." in raw_id or "/" in raw_id or "\\" in raw_id or "\x00" in raw_id or Path(raw_id).name != raw_id:
+            raise PermissionError("مسار معرّف التجربة غير مسموح به.")
+        gt_root = (self.settings.data_dir / "ground_truth").resolve()
+        gt_dir = (gt_root / raw_id).resolve()
+        if gt_dir == gt_root or not gt_dir.is_relative_to(gt_root):
+            raise PermissionError("مسار حفظ Ground Truth خارج الدليل المسموح به.")
+        if require_exists:
+            with self.db_manager.session() as db:
+                has_session = SessionRepository().get_session(db, raw_id) is not None
+            if not has_session and self.discovery.get_experiment(raw_id) is None:
+                raise KeyError(f"Experiment or session '{raw_id}' not found")
+        return gt_dir
+
     def save_ground_truth(self, experiment_id: str, filename: str, content: bytes) -> Dict[str, Any]:
-        safe_name = Path(filename).name
-        if not safe_name.lower().endswith(".csv"):
+        raw_filename = (filename or "").strip()
+        if not raw_filename or ".." in raw_filename or "/" in raw_filename or "\\" in raw_filename or "\x00" in raw_filename:
+            raise PermissionError("اسم ملف Ground Truth غير مسموح به.")
+        safe_name = Path(raw_filename).name
+        if not safe_name.lower().endswith(".csv") or not Path(safe_name).stem.strip("."):
             raise ValueError("يجب أن يكون ملف Ground Truth بصيغة CSV.")
-        gt_dir = (self.settings.data_dir / "ground_truth" / experiment_id).resolve()
-        gt_dir.mkdir(parents=True, exist_ok=True)
-        dest = gt_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-        dest.write_bytes(content)
-        df = pd.read_csv(dest)
+        if not content:
+            raise ValueError("ملف Ground Truth فارغ.")
+        if len(content) > self.settings.max_upload_bytes:
+            raise ValueError("حجم ملف Ground Truth يتجاوز الحد المسموح به.")
+
+        gt_dir = self._resolve_ground_truth_dir(experiment_id, require_exists=True)
+        try:
+            df = pd.read_csv(io.BytesIO(content))
+        except Exception as exc:
+            raise ValueError(f"تعذر قراءة ملف Ground Truth بصيغة CSV: {exc}") from exc
+
         cols = list(df.columns)
         compat_a = {"time", "person", "x", "y"}.issubset(cols)
         compat_b = {"Start", "ID", "X", "Y"}.issubset(cols)
         if not (compat_a or compat_b):
-            dest.unlink(missing_ok=True)
             raise ValueError("أعمدة Ground Truth غير مطابقة: يلزم (time,person,x,y) لـ V5 أو (Start,ID,X,Y) للتحليل الشامل.")
+
+        gt_dir.mkdir(parents=True, exist_ok=True)
+        dest = (gt_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}").resolve()
+        if not dest.is_relative_to(gt_dir):
+            raise PermissionError("مسار حفظ ملف Ground Truth غير صالح.")
+        dest.write_bytes(content)
         return {
             "ground_truth_path": str(dest),
             "filename": safe_name,
@@ -289,6 +321,38 @@ class ProcessingManager:
                 p for p, ok in [(PIPELINE_A_ID, compat_a), (PIPELINE_B_ID, compat_b)] if ok
             ],
         }
+
+    def list_ground_truth_files(self, experiment_id: str) -> List[Dict[str, Any]]:
+        gt_dir = self._resolve_ground_truth_dir(experiment_id, require_exists=True)
+        if not gt_dir.is_dir():
+            return []
+        files: List[Dict[str, Any]] = []
+        for p in sorted(gt_dir.glob("*.csv"), key=lambda x: x.stat().st_mtime, reverse=True):
+            rp = p.resolve()
+            if not rp.is_relative_to(gt_dir) or not rp.is_file():
+                continue
+            try:
+                df = pd.read_csv(rp)
+                cols = list(df.columns)
+                compat_a = {"time", "person", "x", "y"}.issubset(cols)
+                compat_b = {"Start", "ID", "X", "Y"}.issubset(cols)
+                display_name = p.name.split("_", 1)[1] if len(p.name) > 9 and "_" in p.name else p.name
+                files.append(
+                    {
+                        "ground_truth_path": str(rp),
+                        "filename": display_name,
+                        "stored_filename": p.name,
+                        "rows": int(len(df)),
+                        "columns": cols,
+                        "compatible_pipelines": [
+                            pid for pid, ok in [(PIPELINE_A_ID, compat_a), (PIPELINE_B_ID, compat_b)] if ok
+                        ],
+                        "modified_at": datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).isoformat(),
+                    }
+                )
+            except Exception:
+                continue
+        return files
 
     def save_uploaded_dataset(
         self,

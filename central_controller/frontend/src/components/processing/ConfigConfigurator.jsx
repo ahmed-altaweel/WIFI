@@ -323,6 +323,8 @@ export function ConfigConfigurator({
   detectedDeviceInfo,
   onSyncDevices,
   groundTruthInfo,
+  savedGroundTruthFiles = [],
+  onSelectSavedGroundTruth = null,
   onUploadGroundTruth,
   onClearGroundTruth,
   roomProfiles = [],
@@ -723,7 +725,23 @@ export function ConfigConfigurator({
             </span>
           )}
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          {Array.isArray(savedGroundTruthFiles) && savedGroundTruthFiles.length > 0 && onSelectSavedGroundTruth && (
+            <select
+              className="select"
+              aria-label="ملفات Ground Truth المحفوظة"
+              style={{ width: 220 }}
+              value={groundTruthInfo?.ground_truth_path || ""}
+              onChange={(e) => onSelectSavedGroundTruth(e.target.value)}
+            >
+              <option value="">-- اختيار مرجع محفوظ ({savedGroundTruthFiles.length}) --</option>
+              {savedGroundTruthFiles.map((gt) => (
+                <option key={gt.ground_truth_path} value={gt.ground_truth_path}>
+                  {gt.filename} ({gt.rows} صف)
+                </option>
+              ))}
+            </select>
+          )}
           <label className="btn btn-sm" style={{ cursor: "pointer" }}>
             <Upload size={13} /> {groundTruthInfo ? `مرجع: ${groundTruthInfo.filename}` : "رفع ملف Ground Truth (اختياري)"}
             <input

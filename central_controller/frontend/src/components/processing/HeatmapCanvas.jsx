@@ -4,6 +4,39 @@ const TRACK_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8
 const EMPTY_OBJ = {};
 const EMPTY_ARR = [];
 
+export function clientPointToRoomCoords(
+  clientX,
+  clientY,
+  rect,
+  { canvasW, canvasH, margin, plotW, plotH, roomLength, roomWidth, edgeTolerancePx = 6 }
+) {
+  if (!rect || rect.width <= 0 || rect.height <= 0 || plotW <= 0 || plotH <= 0) {
+    return null;
+  }
+  const scaleX = canvasW / rect.width;
+  const scaleY = canvasH / rect.height;
+  const px = (clientX - rect.left) * scaleX;
+  const py = (clientY - rect.top) * scaleY;
+
+  if (
+    px < margin.left - edgeTolerancePx ||
+    px > margin.left + plotW + edgeTolerancePx ||
+    py < margin.top - edgeTolerancePx ||
+    py > margin.top + plotH + edgeTolerancePx
+  ) {
+    return null;
+  }
+
+  const rawX = ((px - margin.left) / plotW) * roomLength;
+  const rawY = (1 - (py - margin.top) / plotH) * roomWidth;
+  const x = Math.min(roomLength, Math.max(0, rawX));
+  const y = Math.min(roomWidth, Math.max(0, rawY));
+  return {
+    x: Number(x.toFixed(2)),
+    y: Number(y.toFixed(2)),
+  };
+}
+
 function formatScaleTick(val) {
   if (!Number.isFinite(val)) return "0";
   if (Math.abs(val) < 1e-9) return "0";
@@ -135,6 +168,9 @@ export function HeatmapCanvas({
   trails = EMPTY_OBJ,
   tracks = EMPTY_ARR,
   highlightLinks = EMPTY_ARR,
+  groundTruthMarkers = EMPTY_ARR,
+  interactive = false,
+  onMapClick = null,
   title = "",
   height = 430,
 }) {
@@ -373,34 +409,110 @@ export function HeatmapCanvas({
       ctx.fillText(name, coords[0] >= roomLength - 0.3 ? cx - 8 : cx + 8, isTx ? cy - 6 : cy + 12);
     });
 
+    // Ground Truth logged markers & per-person trajectory lines
+    if (Array.isArray(groundTruthMarkers) && groundTruthMarkers.length > 0) {
+      const byPerson = new Map();
+      groundTruthMarkers.forEach((m, idx) => {
+        const key = String(m.person ?? "1");
+        if (!byPerson.has(key)) byPerson.set(key, []);
+        byPerson.get(key).push({ ...m, _seq: idx + 1 });
+      });
+
+      let pIdx = 0;
+      byPerson.forEach((pts, personKey) => {
+        const col = TRACK_COLORS[pIdx % TRACK_COLORS.length];
+        pIdx += 1;
+        if (pts.length > 1) {
+          ctx.save();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.0;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          pts.forEach((pt, i) => {
+            if (i === 0) ctx.moveTo(toPxX(pt.x), toPxY(pt.y));
+            else ctx.lineTo(toPxX(pt.x), toPxY(pt.y));
+          });
+          ctx.stroke();
+          ctx.restore();
+        }
+        pts.forEach((pt, i) => {
+          const cx = toPxX(pt.x);
+          const cy = toPxY(pt.y);
+          ctx.fillStyle = col;
+          ctx.strokeStyle = viz.markerStroke;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(cx - 9, cy);
+          ctx.lineTo(cx + 9, cy);
+          ctx.moveTo(cx, cy - 9);
+          ctx.lineTo(cx, cy + 9);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+
+          ctx.fillStyle = viz.labelColor;
+          ctx.font = `bold 10px ${viz.monoFont}`;
+          ctx.textAlign = pt.x >= roomLength - 0.5 ? "right" : "left";
+          ctx.fillText(`P${personKey}#${i + 1}`, pt.x >= roomLength - 0.5 ? cx - 10 : cx + 10, cy - 6);
+        });
+      });
+    }
+
     // Axis titles
     ctx.fillStyle = viz.axisFill;
     ctx.font = `11px ${viz.sansFont}`;
     ctx.textAlign = "center";
     ctx.fillText("X (m)", margin.left + plotW / 2, canvasH - 4);
-  }, [roomLength, roomWidth, cellSize, devices, txDevices, heatmap, scaleBounds, sources, people, trails, tracks, highlightLinks, canvasW, canvasH, plotW, plotH, renderTick]);
+  }, [roomLength, roomWidth, cellSize, devices, txDevices, heatmap, scaleBounds, sources, people, trails, tracks, highlightLinks, groundTruthMarkers, canvasW, canvasH, plotW, plotH, renderTick]);
 
   const handleMouseMove = (e) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const scaleX = canvasW / rect.width;
-    const scaleY = canvasH / rect.height;
-    const px = (e.clientX - rect.left) * scaleX;
-    const py = (e.clientY - rect.top) * scaleY;
-    const x = ((px - margin.left) / plotW) * roomLength;
-    const y = (1 - (py - margin.top) / plotH) * roomWidth;
-    if (x < 0 || x > roomLength || y < 0 || y > roomWidth) {
+    const pt = clientPointToRoomCoords(e.clientX, e.clientY, rect, {
+      canvasW,
+      canvasH,
+      margin,
+      plotW,
+      plotH,
+      roomLength,
+      roomWidth,
+      edgeTolerancePx: 0,
+    });
+    if (!pt) {
       setHoverInfo(null);
       return;
     }
     let val = null;
     if (heatmap && heatmap.length > 0 && heatmap[0]?.length > 0) {
-      const r = Math.min(heatmap.length - 1, Math.max(0, Math.floor((y / roomWidth) * heatmap.length)));
-      const c = Math.min(heatmap[0].length - 1, Math.max(0, Math.floor((x / roomLength) * heatmap[0].length)));
+      const r = Math.min(heatmap.length - 1, Math.max(0, Math.floor((pt.y / roomWidth) * heatmap.length)));
+      const c = Math.min(heatmap[0].length - 1, Math.max(0, Math.floor((pt.x / roomLength) * heatmap[0].length)));
       val = heatmap[r][c];
     }
-    setHoverInfo({ x: x.toFixed(2), y: y.toFixed(2), val });
+    setHoverInfo({ x: pt.x.toFixed(2), y: pt.y.toFixed(2), val });
+  };
+
+  const handleCanvasClick = (e) => {
+    if (!interactive || typeof onMapClick !== "function") return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const pt = clientPointToRoomCoords(e.clientX, e.clientY, rect, {
+      canvasW,
+      canvasH,
+      margin,
+      plotW,
+      plotH,
+      roomLength,
+      roomWidth,
+    });
+    if (pt) {
+      onMapClick(pt);
+    }
   };
 
   return (
@@ -419,6 +531,8 @@ export function HeatmapCanvas({
         height={canvasH}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHoverInfo(null)}
+        onClick={handleCanvasClick}
+        style={interactive ? { cursor: "crosshair" } : undefined}
         className="viz-canvas"
       />
       {showColorScale && (
@@ -457,6 +571,11 @@ export function HeatmapCanvas({
         {sources.length > 0 && (
           <span className="viz-legend-item">
             <span>◆ مصدر مكتشف</span>
+          </span>
+        )}
+        {(interactive || groundTruthMarkers.length > 0) && (
+          <span className="viz-legend-item">
+            <span>⊕ علامة حقيقة مرجعية (<span className="mono" dir="ltr">GT</span>)</span>
           </span>
         )}
       </div>

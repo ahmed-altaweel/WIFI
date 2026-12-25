@@ -181,6 +181,26 @@ async def upload_ground_truth(
     content = await file.read()
     try:
         return get_container(request).processing_manager.save_ground_truth(experiment_id, file.filename or "truth.csv", content)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/truth-files")
+def list_ground_truth_files(
+    request: Request,
+    experiment_id: str = Query(...),
+    _admin: str = Depends(get_current_admin),
+):
+    try:
+        return get_container(request).processing_manager.list_ground_truth_files(experiment_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

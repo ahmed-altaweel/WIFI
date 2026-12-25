@@ -139,6 +139,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
   const [selectedRoomProfileId, setSelectedRoomProfileId] = useState("");
   const [validationResult, setValidationResult] = useState(null);
   const [groundTruthInfo, setGroundTruthInfo] = useState(null);
+  const [savedGroundTruthFiles, setSavedGroundTruthFiles] = useState([]);
   const [expQualityReport, setExpQualityReport] = useState(null);
   const [expQualityLoading, setExpQualityLoading] = useState(false);
   const [expQualityError, setExpQualityError] = useState("");
@@ -241,6 +242,24 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
     () => displayedExperiments.find((e) => e.experiment_id === selectedExpId) || null,
     [displayedExperiments, selectedExpId]
   );
+
+  useEffect(() => {
+    if (!selectedExpId) {
+      setSavedGroundTruthFiles([]);
+      return undefined;
+    }
+    let active = true;
+    apiRequest(`/api/processing/truth-files?experiment_id=${encodeURIComponent(selectedExpId)}`)
+      .then((list) => {
+        if (active) setSavedGroundTruthFiles(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (active) setSavedGroundTruthFiles([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedExpId]);
 
   const detectedDeviceInfo = useMemo(
     () => extractExperimentDevices(selectedExperiment, selectedFiles),
@@ -692,6 +711,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
         body: fd,
       });
       setGroundTruthInfo(res);
+      setSavedGroundTruthFiles((prev) => [res, ...prev.filter((x) => x.ground_truth_path !== res.ground_truth_path)]);
       showSuccess(`تم تحميل ملف المرجع '${res.filename}' (${res.rows} صفاً).`);
     } catch (err) {
       showError(err.message);
@@ -1139,6 +1159,15 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               detectedDeviceInfo={detectedDeviceInfo}
               onSyncDevices={handleSyncDevicesFromData}
               groundTruthInfo={groundTruthInfo}
+              savedGroundTruthFiles={savedGroundTruthFiles}
+              onSelectSavedGroundTruth={(path) => {
+                if (!path) {
+                  setGroundTruthInfo(null);
+                  return;
+                }
+                const found = savedGroundTruthFiles.find((gt) => gt.ground_truth_path === path);
+                if (found) setGroundTruthInfo(found);
+              }}
               onUploadGroundTruth={handleUploadGroundTruth}
               onClearGroundTruth={() => setGroundTruthInfo(null)}
               roomProfiles={roomProfiles}
