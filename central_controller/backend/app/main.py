@@ -11,7 +11,7 @@ from typing import Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import audit, auth, devices, networks, processing, schemas, sessions, storage, uploads, ws
+from app.api import audit, auth, devices, networks, processing, room_profiles, schemas, sessions, storage, uploads, ws
 from app.core.config import Settings, get_settings
 from app.core.logging_config import setup_logging
 from app.core.security import hash_password
@@ -24,6 +24,7 @@ from app.services.communication_manager import CommunicationManager
 from app.services.device_manager import DeviceManager
 from app.services.network_manager import NetworkManager
 from app.services.processing_manager import ProcessingManager
+from app.services.room_profile_manager import RoomProfileManager
 from app.services.schema_manager import SchemaManager
 from app.services.session_manager import SessionManager
 from app.services.storage_manager import StorageManager
@@ -83,6 +84,7 @@ class ServiceContainer:
             self.storage_manager,
             self.ws_manager,
         )
+        self.room_profile_manager = RoomProfileManager(self.db_manager)
 
     def bootstrap(self) -> None:
         self.schema_manager.seed_defaults()
@@ -195,6 +197,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(uploads.router)
     app.include_router(storage.router)
     app.include_router(processing.router)
+    app.include_router(room_profiles.router)
     app.include_router(audit.router)
     app.include_router(ws.router)
 

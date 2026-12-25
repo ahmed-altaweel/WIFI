@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Copy, GitCompare, Plus, RotateCcw, Save, Trash2, Upload, Wand2 } from "lucide-react";
+import { Building2, CheckCircle2, Copy, GitCompare, Plus, RotateCcw, Save, Trash2, Upload, Wand2 } from "lucide-react";
 import { translateBackendMessage, translatePipelineName, translateStageName } from "../../utils/arTranslator";
 import { HeatmapCanvas } from "./HeatmapCanvas";
+import { ConfirmModal } from "../ConfirmModal";
 import { Modal } from "../Modal";
 
 function isCompleteNumericDraft(raw, integer) {
@@ -324,6 +325,14 @@ export function ConfigConfigurator({
   groundTruthInfo,
   onUploadGroundTruth,
   onClearGroundTruth,
+  roomProfiles = [],
+  selectedRoomProfileId = "",
+  onSelectRoomProfile = null,
+  onLoadRoomProfile = null,
+  onSaveRoomProfile = null,
+  onUpdateRoomProfile = null,
+  onDuplicateRoomProfile = null,
+  onDeleteRoomProfile = null,
 }) {
   const [activeSection, setActiveSection] = useState("experiment");
   const [saveModalOpen, setSaveModalOpen] = useState(false);
@@ -333,6 +342,13 @@ export function ConfigConfigurator({
   const [presetName, setPresetName] = useState("");
   const [presetDesc, setPresetDesc] = useState("");
   const [presetExpScoped, setPresetExpScoped] = useState(true);
+  const [roomSaveModalOpen, setRoomSaveModalOpen] = useState(false);
+  const [roomProfileName, setRoomProfileName] = useState("");
+  const [roomProfileDesc, setRoomProfileDesc] = useState("");
+  const [roomIncludePresets, setRoomIncludePresets] = useState(true);
+  const [applyRoomPresets, setApplyRoomPresets] = useState(true);
+  const [confirmDeleteRoomOpen, setConfirmDeleteRoomOpen] = useState(false);
+  const [roomActionBusy, setRoomActionBusy] = useState(false);
 
   const schema = pipeline?.schema || [];
   const stages = pipeline?.stages || [];
@@ -347,6 +363,9 @@ export function ConfigConfigurator({
 
   const currentSection = sections.includes(activeSection) ? activeSection : sections[0] || "experiment";
   const sectionParams = schema.filter((p) => p.section === currentSection);
+  const safeRoomProfiles = Array.isArray(roomProfiles) ? roomProfiles : [];
+  const selectedRoomProfile = safeRoomProfiles.find((r) => r.profile_id === selectedRoomProfileId) || null;
+  const hasRoomProfileActions = Boolean(onSaveRoomProfile || onLoadRoomProfile || safeRoomProfiles.length > 0);
 
   const autoFillFromExperiment = () => {
     if (!experiment?.time_min_local || !experiment?.time_max_local) return;
@@ -602,6 +621,90 @@ export function ConfigConfigurator({
         </div>
       </div>
 
+      {/* Quick Room Profile selector in Processing Config */}
+      {hasRoomProfileActions && (
+        <div className="section-block" style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span className="field-label" style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: 0 }}>
+              <Building2 size={14} /> ملفات تعريف الغرف:
+            </span>
+            <select
+              className="select"
+              aria-label="اختيار ملف تعريف غرفة"
+              style={{ width: 220 }}
+              value={selectedRoomProfileId}
+              onChange={(e) => {
+                const pid = e.target.value;
+                onSelectRoomProfile?.(pid);
+                if (pid && onLoadRoomProfile) {
+                  onLoadRoomProfile(pid, applyRoomPresets);
+                }
+              }}
+            >
+              <option value="">-- اختيار ملف غرفة محفوظ --</option>
+              {safeRoomProfiles.map((rp) => (
+                <option key={rp.profile_id} value={rp.profile_id}>
+                  {rp.name} ({rp.room_length}×{rp.room_width} م)
+                </option>
+              ))}
+            </select>
+            {selectedRoomProfile && onLoadRoomProfile && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onLoadRoomProfile(selectedRoomProfile.profile_id, applyRoomPresets)}
+              >
+                تحميل الغرفة
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            {onSaveRoomProfile && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setRoomProfileName("");
+                  setRoomProfileDesc("");
+                  setRoomSaveModalOpen(true);
+                }}
+              >
+                <Save size={13} /> حفظ كملف غرفة
+              </button>
+            )}
+            {selectedRoomProfile && onDuplicateRoomProfile && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={roomActionBusy}
+                onClick={async () => {
+                  setRoomActionBusy(true);
+                  try {
+                    await onDuplicateRoomProfile(selectedRoomProfile.profile_id);
+                  } finally {
+                    setRoomActionBusy(false);
+                  }
+                }}
+              >
+                <Copy size={13} /> نسخ الغرفة
+              </button>
+            )}
+            {selectedRoomProfile && onDeleteRoomProfile && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={roomActionBusy}
+                onClick={() => setConfirmDeleteRoomOpen(true)}
+                title="حذف ملف الغرفة المحدد"
+                aria-label="حذف ملف الغرفة المحدد"
+              >
+                <Trash2 size={13} /> حذف
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Experiment period quick-fill & Ground Truth upload */}
       <div className="section-block" style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center" }}>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -703,7 +806,94 @@ export function ConfigConfigurator({
       )}
 
       {currentSection !== "execution" && (
-        <div className="form-grid">{sectionParams.map(renderField)}</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {currentSection === "geometry" && hasRoomProfileActions && (
+            <div className="section-block" style={{ gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <div className="section-title" style={{ marginBottom: 2 }}>إدارة ملفات تعريف الغرف في محرر الهندسة</div>
+                  <div className="field-hint">
+                    احفظ أبعاد الغرفة ومواقع أجهزة TX/RX (والمعاملات الاختيارية) لإعادة استخدامها عبر الجلسات والتشغيلات.
+                  </div>
+                </div>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={applyRoomPresets}
+                    onChange={(e) => setApplyRoomPresets(e.target.checked)}
+                  />
+                  <span>تطبيق المعاملات الاختيارية المرفقة عند التحميل</span>
+                </label>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <select
+                  className="select"
+                  aria-label="ملف الغرفة في محرر الهندسة"
+                  style={{ minWidth: 230 }}
+                  value={selectedRoomProfileId}
+                  onChange={(e) => onSelectRoomProfile?.(e.target.value)}
+                >
+                  <option value="">-- اختر ملف غرفة --</option>
+                  {safeRoomProfiles.map((rp) => (
+                    <option key={rp.profile_id} value={rp.profile_id}>
+                      {rp.name} ({rp.room_length}×{rp.room_width} م · {Object.keys(rp.devices || {}).length} أجهزة)
+                    </option>
+                  ))}
+                </select>
+                {selectedRoomProfile && onLoadRoomProfile && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => onLoadRoomProfile(selectedRoomProfile.profile_id, applyRoomPresets)}
+                  >
+                    تطبيق على الغرفة الحالية
+                  </button>
+                )}
+                {selectedRoomProfile && onUpdateRoomProfile && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={roomActionBusy}
+                    onClick={async () => {
+                      setRoomActionBusy(true);
+                      try {
+                        await onUpdateRoomProfile(selectedRoomProfile.profile_id, roomIncludePresets);
+                      } finally {
+                        setRoomActionBusy(false);
+                      }
+                    }}
+                  >
+                    <Save size={13} /> تحديث الملف المحدد
+                  </button>
+                )}
+                {onSaveRoomProfile && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setRoomProfileName("");
+                      setRoomProfileDesc("");
+                      setRoomSaveModalOpen(true);
+                    }}
+                  >
+                    <Plus size={13} /> حفظ كملف جديد
+                  </button>
+                )}
+              </div>
+              {selectedRoomProfile && (
+                <div className="field-hint" style={{ fontSize: 12 }}>
+                  الملف المحدد: <strong>{selectedRoomProfile.name}</strong>
+                  {selectedRoomProfile.description ? ` — ${selectedRoomProfile.description}` : ""}
+                  {" · "}
+                  <span className="mono" dir="ltr">
+                    {selectedRoomProfile.room_length}×{selectedRoomProfile.room_width}m (cell={selectedRoomProfile.cell_size}m)
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="form-grid">{sectionParams.map(renderField)}</div>
+        </div>
       )}
 
       {saveModalOpen && (
@@ -794,6 +984,100 @@ export function ConfigConfigurator({
           </div>
         </Modal>
       )}
+
+      {roomSaveModalOpen && (
+        <Modal
+          title="حفظ ملف تعريف غرفة جديد"
+          onClose={() => setRoomSaveModalOpen(false)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setRoomSaveModalOpen(false)}>إلغاء</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!roomProfileName.trim() || roomActionBusy}
+                onClick={async () => {
+                  setRoomActionBusy(true);
+                  try {
+                    const ok = await onSaveRoomProfile?.({
+                      name: roomProfileName.trim(),
+                      description: roomProfileDesc.trim(),
+                      includePresets: roomIncludePresets,
+                    });
+                    if (ok !== false) {
+                      setRoomSaveModalOpen(false);
+                      setRoomProfileName("");
+                      setRoomProfileDesc("");
+                    }
+                  } finally {
+                    setRoomActionBusy(false);
+                  }
+                }}
+              >
+                <Save size={14} /> حفظ ملف الغرفة
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="field-group">
+              <label className="field-label" htmlFor="room-profile-name-input">اسم ملف الغرفة</label>
+              <input
+                id="room-profile-name-input"
+                className="input"
+                value={roomProfileName}
+                onChange={(e) => setRoomProfileName(e.target.value)}
+                placeholder="مثلاً: قاعة المختبر 5×8"
+              />
+            </div>
+            <div className="field-group">
+              <label className="field-label" htmlFor="room-profile-desc-input">وصف (اختياري)</label>
+              <input
+                id="room-profile-desc-input"
+                className="input"
+                value={roomProfileDesc}
+                onChange={(e) => setRoomProfileDesc(e.target.value)}
+                placeholder="توزيع المرسلات والمستقبلات على الجدران"
+              />
+            </div>
+            <div className="field-hint mono" dir="ltr">
+              الأبعاد الحالية: {config?.room_length ?? 5}×{config?.room_width ?? 8}m · cell={config?.cell_size ?? 1}m · أجهزة: {Object.keys(config?.devices || {}).length}
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={roomIncludePresets}
+                onChange={(e) => setRoomIncludePresets(e.target.checked)}
+              />
+              <span>تضمين المعاملات الاختيارية المرفقة (pixel, spatial_sigma, min_valid_links, sonar_origin)</span>
+            </label>
+          </div>
+        </Modal>
+      )}
+
+      <ConfirmModal
+        open={confirmDeleteRoomOpen}
+        title="حذف ملف تعريف الغرفة"
+        message={
+          selectedRoomProfile
+            ? `هل تريد حذف ملف الغرفة «${selectedRoomProfile.name}» نهائياً؟ لن تتأثر التشغيلات السابقة.`
+            : ""
+        }
+        confirmLabel="حذف نهائياً"
+        variant="danger"
+        busy={roomActionBusy}
+        onConfirm={async () => {
+          if (!selectedRoomProfile) return;
+          setRoomActionBusy(true);
+          try {
+            await onDeleteRoomProfile?.(selectedRoomProfile.profile_id);
+            setConfirmDeleteRoomOpen(false);
+          } finally {
+            setRoomActionBusy(false);
+          }
+        }}
+        onCancel={() => setConfirmDeleteRoomOpen(false)}
+      />
     </div>
   );
 }

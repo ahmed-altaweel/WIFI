@@ -313,3 +313,19 @@ class ProcessingStageResultORM(Base):
     duration_seconds: Mapped[Optional[float]] = mapped_column(Float)
     metrics_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     artifacts_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+
+
+class RoomProfileORM(Base):
+    __tablename__ = "room_profiles"
+
+    profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    room_length: Mapped[float] = mapped_column(Float, nullable=False)
+    room_width: Mapped[float] = mapped_column(Float, nullable=False)
+    cell_size: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    devices_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    presets_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_by: Mapped[str] = mapped_column(String(64), default="admin", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False)

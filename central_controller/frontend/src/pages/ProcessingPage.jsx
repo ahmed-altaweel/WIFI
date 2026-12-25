@@ -134,6 +134,8 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
   const [selectedPipelineId, setSelectedPipelineId] = useState("pipeline_a_v5");
   const [configDrafts, setConfigDrafts] = useState({});
   const [selectedConfigId, setSelectedConfigId] = useState("");
+  const [roomProfiles, setRoomProfiles] = useState([]);
+  const [selectedRoomProfileId, setSelectedRoomProfileId] = useState("");
   const [validationResult, setValidationResult] = useState(null);
   const [groundTruthInfo, setGroundTruthInfo] = useState(null);
 
@@ -155,16 +157,18 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
   const loadBootstrap = useCallback(async () => {
     setLoadingAll(true);
     try {
-      const [exps, cats, cfgs, runList] = await Promise.all([
+      const [exps, cats, cfgs, runList, profiles] = await Promise.all([
         apiRequest("/api/processing/experiments"),
         apiRequest("/api/processing/pipelines"),
         apiRequest("/api/processing/configs"),
         apiRequest("/api/processing/runs"),
+        apiRequest("/api/room-profiles").catch(() => []),
       ]);
       setExperiments(exps);
       setPipelines(cats);
       setConfigs(cfgs);
       setRuns(runList);
+      setRoomProfiles(Array.isArray(profiles) ? profiles : []);
 
       let initialExp = null;
       let initialFiles = [];
@@ -521,6 +525,130 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
       setConfigs((prev) => [saved, ...prev]);
       setSelectedConfigId(saved.config_id);
       showSuccess(`تم حفظ الإعداد '${saved.name}'.`);
+    } catch (err) {
+      showError(err.message);
+    }
+  };
+
+  const extractRoomPresetsFromConfig = (cfg, includePresets) => {
+    if (!includePresets || !cfg) return {};
+    const out = {};
+    if (cfg.pixel !== undefined && cfg.pixel !== null) out.pixel = Number(cfg.pixel);
+    if (cfg.spatial_sigma !== undefined && cfg.spatial_sigma !== null) out.spatial_sigma = Number(cfg.spatial_sigma);
+    if (cfg.min_valid_links !== undefined && cfg.min_valid_links !== null) out.min_valid_links = Number(cfg.min_valid_links);
+    if (Array.isArray(cfg.sonar_origin) && cfg.sonar_origin.length === 2) {
+      out.sonar_origin = [Number(cfg.sonar_origin[0]), Number(cfg.sonar_origin[1])];
+    }
+    if (cfg.improved?.frequency_ghz !== undefined && cfg.improved?.frequency_ghz !== null) {
+      out.frequency_ghz = Number(cfg.improved.frequency_ghz);
+    }
+    return out;
+  };
+
+  const handleLoadRoomProfile = (profileId, applyPresets = true) => {
+    const prof = roomProfiles.find((r) => r.profile_id === profileId);
+    if (!prof || !selectedPipeline) return;
+    clearNotice();
+    setSelectedRoomProfileId(profileId);
+    setConfigDrafts((prev) => {
+      const base = structuredClone(prev[selectedPipelineId] || selectedPipeline.defaults || {});
+      base.room_length = prof.room_length;
+      base.room_width = prof.room_width;
+      base.cell_size = prof.cell_size;
+      const mergedDevices = structuredClone(prof.devices || {});
+      for (const devId of detectedDeviceInfo.all || []) {
+        if (!mergedDevices[devId]) {
+          mergedDevices[devId] = Array.isArray(base.devices?.[devId]) ? [...base.devices[devId]] : [0, 0];
+        }
+      }
+      base.devices = mergedDevices;
+      if (applyPresets && prof.presets) {
+        const p = prof.presets;
+        if (selectedPipelineId === "pipeline_b_comprehensive") {
+          if (p.pixel !== undefined) base.pixel = p.pixel;
+          if (p.spatial_sigma !== undefined) base.spatial_sigma = p.spatial_sigma;
+          if (p.min_valid_links !== undefined) base.min_valid_links = p.min_valid_links;
+          if (Array.isArray(p.sonar_origin) && p.sonar_origin.length === 2) {
+            base.sonar_origin = [...p.sonar_origin];
+          }
+          if (p.frequency_ghz !== undefined && base.improved) {
+            base.improved = { ...base.improved, frequency_ghz: p.frequency_ghz };
+          }
+        }
+      }
+      return { ...prev, [selectedPipelineId]: base };
+    });
+    setValidationResult(null);
+    showSuccess(`تم تطبيق ملف الغرفة «${prof.name}» (${prof.room_length}×${prof.room_width} م).`);
+  };
+
+  const handleSaveRoomProfile = async ({ name, description, includePresets }) => {
+    clearNotice();
+    try {
+      const saved = await apiRequest("/api/room-profiles", {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          description: description || "",
+          room_length: Number(currentConfig?.room_length),
+          room_width: Number(currentConfig?.room_width),
+          cell_size: Number(currentConfig?.cell_size ?? 1.0),
+          devices: currentConfig?.devices || {},
+          presets: extractRoomPresetsFromConfig(currentConfig, includePresets),
+        }),
+      });
+      setRoomProfiles((prev) => [saved, ...prev]);
+      setSelectedRoomProfileId(saved.profile_id);
+      showSuccess(`تم حفظ ملف الغرفة «${saved.name}».`);
+      return true;
+    } catch (err) {
+      showError(err.message);
+      return false;
+    }
+  };
+
+  const handleUpdateRoomProfile = async (profileId, includePresets = true) => {
+    clearNotice();
+    try {
+      const updated = await apiRequest(`/api/room-profiles/${encodeURIComponent(profileId)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          room_length: Number(currentConfig?.room_length),
+          room_width: Number(currentConfig?.room_width),
+          cell_size: Number(currentConfig?.cell_size ?? 1.0),
+          devices: currentConfig?.devices || {},
+          presets: extractRoomPresetsFromConfig(currentConfig, includePresets),
+        }),
+      });
+      setRoomProfiles((prev) => prev.map((r) => (r.profile_id === profileId ? updated : r)));
+      showSuccess(`تم تحديث ملف الغرفة «${updated.name}».`);
+    } catch (err) {
+      showError(err.message);
+    }
+  };
+
+  const handleDuplicateRoomProfile = async (profileId) => {
+    clearNotice();
+    try {
+      const dup = await apiRequest(`/api/room-profiles/${encodeURIComponent(profileId)}/duplicate`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setRoomProfiles((prev) => [dup, ...prev]);
+      setSelectedRoomProfileId(dup.profile_id);
+      showSuccess(`تم نسخ ملف الغرفة إلى «${dup.name}».`);
+    } catch (err) {
+      showError(err.message);
+    }
+  };
+
+  const handleDeleteRoomProfile = async (profileId) => {
+    clearNotice();
+    try {
+      await apiRequest(`/api/room-profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" });
+      setRoomProfiles((prev) => prev.filter((r) => r.profile_id !== profileId));
+      setSelectedRoomProfileId((cur) => (cur === profileId ? "" : cur));
+      showSuccess("تم حذف ملف تعريف الغرفة.");
     } catch (err) {
       showError(err.message);
     }
@@ -962,6 +1090,14 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               groundTruthInfo={groundTruthInfo}
               onUploadGroundTruth={handleUploadGroundTruth}
               onClearGroundTruth={() => setGroundTruthInfo(null)}
+              roomProfiles={roomProfiles}
+              selectedRoomProfileId={selectedRoomProfileId}
+              onSelectRoomProfile={setSelectedRoomProfileId}
+              onLoadRoomProfile={handleLoadRoomProfile}
+              onSaveRoomProfile={handleSaveRoomProfile}
+              onUpdateRoomProfile={handleUpdateRoomProfile}
+              onDuplicateRoomProfile={handleDuplicateRoomProfile}
+              onDeleteRoomProfile={handleDeleteRoomProfile}
             />
           )}
 
