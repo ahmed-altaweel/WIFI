@@ -340,3 +340,50 @@ Executed after Stage 2 (`15caf82`) to close integration gaps between Stage 4A an
    - Command: `git diff --name-only 15caf82..HEAD` (pre-doc commit)
    - Result: **13 modified/added files**, **0 protected files** or protected symbols modified.
 
+---
+
+## Batch 4: Security, Performance & Device Health (Completed)
+
+Executed tasks: **`P1-6` (remaining paths), `P1-8`, `P1-10` (Plan-Gated + 3 safeguards), `P5-3`, `P5-4`, `P6-1`** (deferring `P7-2` final docs/release pass to Stage 4B).
+
+### Hard Guardrails Audit
+- **Protected algorithm & agent files untouched:** Verified via `git diff --name-only 8aca977..HEAD` (`33` code/test files before this status update) — zero edits to `processing/pipeline_a/`, `processing/pipeline_b/`, `processing/shared/` (`data_loader.py`, `discovery.py`, `persistence.py`, `schemas.py`), `receiver_agent/agent/device_info.py`, `network_scanner.py`, `wifi_reader.py`, `data_validator.py`, `requirements.lock`, or `package.json`.
+- **Protected symbols untouched:** Confirmed zero modifications to `ProcessingManager.start_run`, `ProcessingManager.retry_run`, `ProcessingManager.get_heatmap_frame`, `ProcessingPage.jsx` (`canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices`), `ConfigConfigurator.jsx` (`autoFillFromExperiment`), and `local_storage.py:write_record` CSV/JSONL/journal row serialization.
+
+### Completed Tasks & Atomic Commits
+
+| Task ID | Commit(s) | Summary |
+|---|---|---|
+| `P1-6` | `d2e09d4` | Added `_validate_single_segment` & `_resolve_run_dir` in `processing_manager.py`; hardened `get_experiment_preview`, `delete_uploaded_dataset`, `resolve_media_path`, and `build_export_bundle` (`bundle`/`json`/`report` allowlist) with `403`/`400`/`404` mappings in `api/processing.py`; hardened `storage_manager.browse_files` and `/api/storage/download-path` (`central_controller/backend/tests/test_p1_6_path_traversal.py`). |
+| `P1-8` | `8a9f40d` | Added per-path locking (`_get_cred_lock`), strict fail-loudly corrupt file preservation (`_read_mqtt_credentials_locked`), and atomic temp+fsync+`0o600`+`os.replace` writes (`_write_mqtt_credentials_atomic_locked`) across controller/device MQTT credential operations in `device_manager.py` (`central_controller/backend/tests/test_p1_8_mqtt_credentials_lock.py`). |
+| `P1-10` | `55547ea`, `e9d345b` | Removed `?token=` from REST bearer auth (`security.py`), added `LoginAttemptThrottler` (`OrderedDict` expiry pruning + `max_keys=4096`) and serialized initial admin setup (`api/auth.py`, `main.py`), gated `allow_credentials` on non-wildcard CORS (`main.py`), installed `TokenRedactionFilter` on root/uvicorn loggers (`logging_config.py` + `lifespan`, redacting `record.msg` and `%`-formatted `record.args`), added active-user check & 5s-timeout first-frame `{type:"auth", token}` auth on `/ws` (`websocket_manager.py`, `api/ws.py`), and updated `useWebSocket.js` (`central_controller/backend/tests/test_p1_10_auth_hardening.py`, `p4_1_errors_downloads_reconnect.test.mjs`). |
+| `P5-3` | `692920c` | Added 30s HMAC-keyed `verify_device_token` cache with immediate invalidation on provision/unregister (`device_manager.py`), 0.75s throttled chunk progress broadcasts (`upload_manager.py`), SQL `func.count` queries for `/api/dashboard/summary` (`api/audit.py`), bounded concurrent WS broadcasts with 1.5s slow-client timeout (`websocket_manager.py`), and in-place row patching on `StoragePage.jsx` (`central_controller/backend/tests/test_p5_3_load_reduction.py`, `p5_3_storage_patch.test.mjs`). |
+| `P5-4` | `7ac8376` | Replaced `RecordingWriterSession._json_records` buffering with `_stream_ndjson_to_json_array` in `receiver_agent/agent/local_storage.py` (preserving byte-exact parity with `test_acquisition_baseline.py` and crash recovery), added `max_dataset_files` (`config.py`) + `_save_dataset_entries`/`save_ground_truth_file` (`processing_manager.py`), and streamed `/api/processing/datasets-upload` & `/api/processing/truth-upload` in 64 KB chunks returning HTTP `413` on size/count overflow (`api/processing.py`, `test_p5_4_streaming_json.py`, `test_p5_4_upload_limits.py`). |
+| `P6-1` | `d1d8d36` | Emitted optional `metrics.upload_queue` counts and `metrics.last_upload_error` in `ReceiverAgent._heartbeat_loop` (`receiver_agent/agent/agent.py`), added upload error translations (`arTranslator.js`), added shared `deviceHealth.js` helpers returning `"غير متاح"` for older agents lacking optional fields, wired `liveUploadEvent` into `SessionsPage.jsx` (`App.jsx`), and surfaced queue counts, clock source, disk free space, upload errors, and per-recording upload progress in `DevicesPage.jsx` and `SessionsPage.jsx` (`test_p6_1_receiver_health.py`, `p6_1_device_health.test.mjs`). |
+
+### Verification Commands & Results (Post Final Code Edit `e9d345b`)
+
+1. **Protected-file & symbol diff audit (`8aca977..HEAD`):**
+   - Command: `git diff --name-only 8aca977..HEAD`
+   - Result: **33 modified/added files**, **0 protected files** or protected symbols modified.
+2. **Frontend unit & component tests (Node 22 + React 18):**
+   - Command: `node --test central_controller/frontend/tests/*.test.mjs`
+   - Result: **47 passed, 0 failed in 2.16s** (`2162.79 ms`; includes `p5_3_storage_patch.test.mjs` and `p6_1_device_health.test.mjs`).
+3. **Production frontend build:**
+   - Command: `npm.cmd --prefix central_controller/frontend run build`
+   - Result: **Exited 0 in 2.27s** (`1631 modules transformed`, `dist/assets/index-CAjCdUV_.css 29.66 kB`, `dist/assets/index-CR4GC_zF.js 556.93 kB`).
+4. **Full Python regression & golden baseline suite:**
+   - Command: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests integration_tests central_controller/backend/tests -v`
+   - Result: **108 passed, 1 warning in 214.87s (0:03:34)** (`39` receiver agent + `21` integration + `10` golden baselines + `38` controller backend; 1 pre-existing Starlette `TestClient` `httpx` deprecation warning).
+
+### Golden Regression Check Status
+- **Exact match confirmed:** All 10 tests in `central_controller/backend/tests/golden/test_golden_baselines.py` and `receiver_agent/tests/test_acquisition_baseline.py` passed after all Batch 4 edits (`e9d345b`).
+
+### Handoff Notes for Stage 4B (+ `P7-2`)
+- **Stage 4B scope remaining:**
+  - `P6-2` (`Original` vs `Improved` synchronized side-by-side comparison in `PipelineBResults.jsx` `LocalizationViewer`)
+  - `P7-1` (`integration_tests` cross-system fault tests — verify `mqtt_broker` reconnect/offline behavior, mid-recording stop/retry, mixed agent upload outage recovery)
+  - Remaining Phase 1–3 items if targeted in Stage 4B (`P1-7`, `P2-3`, `P2-6`, `P2-7`, `P3-2`, `P3-3`), plus `P7-2` final documentation & release readiness pass (`docs/PROCESSING_PIPELINES.md`, final `IMPLEMENTATION_STATUS.md`, release checklist).
+- **Local untracked scratch/prompt file:** `vision-through-wifi-implementation-prompt.md` remains intentionally untracked in the repository root.
+
+
