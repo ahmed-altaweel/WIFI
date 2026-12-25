@@ -893,6 +893,35 @@ export function ConfigConfigurator({
                     <Save size={13} /> تحديث الملف المحدد
                   </button>
                 )}
+                {selectedRoomProfile && onDuplicateRoomProfile && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={roomActionBusy}
+                    aria-label="نسخ ملف الغرفة في محرر الهندسة"
+                    onClick={async () => {
+                      setRoomActionBusy(true);
+                      try {
+                        await onDuplicateRoomProfile(selectedRoomProfile.profile_id);
+                      } finally {
+                        setRoomActionBusy(false);
+                      }
+                    }}
+                  >
+                    <Copy size={13} /> نسخ المحدد
+                  </button>
+                )}
+                {selectedRoomProfile && onDeleteRoomProfile && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={roomActionBusy}
+                    aria-label="حذف ملف الغرفة في محرر الهندسة"
+                    onClick={() => setConfirmDeleteRoomOpen(true)}
+                  >
+                    <Trash2 size={13} /> حذف المحدد
+                  </button>
+                )}
                 {onSaveRoomProfile && (
                   <button
                     type="button"

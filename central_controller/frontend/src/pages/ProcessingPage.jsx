@@ -149,6 +149,8 @@ export function ProcessingPage({
   const [configDrafts, setConfigDrafts] = useState({});
   const [selectedConfigId, setSelectedConfigId] = useState("");
   const [roomProfiles, setRoomProfiles] = useState([]);
+  const roomProfilesRef = useRef(roomProfiles);
+  roomProfilesRef.current = roomProfiles;
   const [selectedRoomProfileId, setSelectedRoomProfileId] = useState("");
   const [validationResult, setValidationResult] = useState(null);
   const [groundTruthInfo, setGroundTruthInfo] = useState(null);
@@ -731,7 +733,10 @@ export function ProcessingPage({
           presets: extractRoomPresetsFromConfig(currentConfig, includePresets),
         }),
       });
-      setRoomProfiles((prev) => [saved, ...prev]);
+      const nextProfiles = [saved, ...roomProfilesRef.current.filter((r) => r.profile_id !== saved.profile_id)];
+      roomProfilesRef.current = nextProfiles;
+      setRoomProfiles(nextProfiles);
+      onWorkflowDataChanged?.({ roomProfiles: nextProfiles });
       setSelectedRoomProfileId(saved.profile_id);
       showSuccess(`تم حفظ ملف الغرفة «${saved.name}».`);
       return true;
@@ -754,7 +759,10 @@ export function ProcessingPage({
           presets: extractRoomPresetsFromConfig(currentConfig, includePresets),
         }),
       });
-      setRoomProfiles((prev) => prev.map((r) => (r.profile_id === profileId ? updated : r)));
+      const nextProfiles = roomProfilesRef.current.map((r) => (r.profile_id === profileId ? updated : r));
+      roomProfilesRef.current = nextProfiles;
+      setRoomProfiles(nextProfiles);
+      onWorkflowDataChanged?.({ roomProfiles: nextProfiles });
       showSuccess(`تم تحديث ملف الغرفة «${updated.name}».`);
     } catch (err) {
       showError(err.message);
@@ -768,7 +776,10 @@ export function ProcessingPage({
         method: "POST",
         body: JSON.stringify({}),
       });
-      setRoomProfiles((prev) => [dup, ...prev]);
+      const nextProfiles = [dup, ...roomProfilesRef.current.filter((r) => r.profile_id !== dup.profile_id)];
+      roomProfilesRef.current = nextProfiles;
+      setRoomProfiles(nextProfiles);
+      onWorkflowDataChanged?.({ roomProfiles: nextProfiles });
       setSelectedRoomProfileId(dup.profile_id);
       showSuccess(`تم نسخ ملف الغرفة إلى «${dup.name}».`);
     } catch (err) {
@@ -780,7 +791,10 @@ export function ProcessingPage({
     clearNotice();
     try {
       await apiRequest(`/api/room-profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" });
-      setRoomProfiles((prev) => prev.filter((r) => r.profile_id !== profileId));
+      const nextProfiles = roomProfilesRef.current.filter((r) => r.profile_id !== profileId);
+      roomProfilesRef.current = nextProfiles;
+      setRoomProfiles(nextProfiles);
+      onWorkflowDataChanged?.({ roomProfiles: nextProfiles });
       setSelectedRoomProfileId((cur) => (cur === profileId ? "" : cur));
       showSuccess("تم حذف ملف تعريف الغرفة.");
     } catch (err) {

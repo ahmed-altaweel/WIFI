@@ -176,3 +176,117 @@ test("Stage 4A: Room Profiles load, save, duplicate, and delete inside Processin
     ReactDOM.flushSync(() => root.unmount());
   }
 });
+
+test("Stage 4A + Stage 2: RoomGeometryEditor toolbar supports duplicate/delete and syncs GuidedJourneyBar workflow", async () => {
+  const { ProcessingPage } = await loadFrontendModule("src/pages/ProcessingPage.jsx");
+  const { saveAuth } = await loadFrontendModule("src/api/client.js");
+  saveAuth("tok-valid", "admin");
+
+  const origFetch = globalThis.fetch;
+  let profiles = [
+    {
+      profile_id: "room-geom-1",
+      name: "غرفة ١",
+      description: "",
+      room_length: 5.0,
+      room_width: 8.0,
+      cell_size: 1.0,
+      devices: { TX1: [0, 4], RX1: [5, 4] },
+      presets: {},
+    },
+  ];
+  const workflowSnapshots = [];
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const sUrl = String(url);
+    const method = opts.method || "GET";
+    if (sUrl === "/api/processing/experiments") return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => [] };
+    if (sUrl === "/api/processing/pipelines") {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => [
+          {
+            pipeline_id: "pipeline_a_v5",
+            name: "Pipeline A",
+            notebook_source: "v5.ipynb",
+            description: "desc",
+            stages: [{ stage_id: "s1", stage_order: 1, stage_name: "S1" }],
+            defaults: { room_length: 5, room_width: 8, cell_size: 1, devices: { TX1: [0, 4], RX1: [5, 4] } },
+            schema: [
+              { key: "room_length", label: "الطول", section: "geometry", type: "float", default: 5, description: "" },
+              { key: "room_width", label: "العرض", section: "geometry", type: "float", default: 8, description: "" },
+              { key: "devices", label: "الأجهزة", section: "geometry", type: "devices", default: {}, description: "" },
+            ],
+          },
+        ],
+      };
+    }
+    if (sUrl === "/api/processing/configs" || sUrl === "/api/processing/runs") {
+      return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => [] };
+    }
+    if (sUrl === "/api/room-profiles" && method === "GET") {
+      return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => profiles };
+    }
+    if (sUrl === "/api/room-profiles/room-geom-1/duplicate" && method === "POST") {
+      const dup = { ...profiles[0], profile_id: "room-geom-dup", name: "غرفة ١ (نسخة)" };
+      profiles = [dup, ...profiles];
+      return { ok: true, status: 201, headers: { get: () => "application/json" }, json: async () => dup };
+    }
+    if (sUrl === "/api/room-profiles/room-geom-dup" && method === "DELETE") {
+      profiles = profiles.filter((p) => p.profile_id !== "room-geom-dup");
+      return { ok: true, status: 204, headers: { get: () => "" }, text: async () => "" };
+    }
+    return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({}) };
+  };
+
+  const container = makeNode("DIV");
+  const root = createRoot(container);
+  try {
+    ReactDOM.flushSync(() => {
+      root.render(
+        React.createElement(ProcessingPage, {
+          navigationIntent: { subTab: "setup", section: "geometry", ts: 500 },
+          onWorkflowDataChanged: (snap) => {
+            if (snap?.roomProfiles) workflowSnapshots.push(snap.roomProfiles);
+          },
+        })
+      );
+    });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Select profile directly inside the Geometry Editor toolbar
+    const geomSelect = findAllNodes(
+      container,
+      (n) => n.tagName === "SELECT" && getProps(n)?.["aria-label"] === "ملف الغرفة في محرر الهندسة"
+    )[0];
+    assert.ok(geomSelect);
+    ReactDOM.flushSync(() => getProps(geomSelect).onChange({ target: { value: "room-geom-1" } }));
+
+    // Duplicate directly from Geometry Editor toolbar
+    const geomDupBtn = findAllNodes(
+      container,
+      (n) => n.tagName === "BUTTON" && getProps(n)?.["aria-label"] === "نسخ ملف الغرفة في محرر الهندسة"
+    )[0];
+    assert.ok(geomDupBtn, "Geometry Editor toolbar should include duplicate button");
+    await getProps(geomDupBtn).onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(workflowSnapshots[workflowSnapshots.length - 1]?.length, 2, "Duplicate should update GuidedJourneyBar roomProfiles");
+
+    // Delete duplicated profile directly from Geometry Editor toolbar
+    const geomDelBtn = findAllNodes(
+      container,
+      (n) => n.tagName === "BUTTON" && getProps(n)?.["aria-label"] === "حذف ملف الغرفة في محرر الهندسة"
+    )[0];
+    assert.ok(geomDelBtn, "Geometry Editor toolbar should include delete button");
+    ReactDOM.flushSync(() => getProps(geomDelBtn).onClick());
+    const confirmDel = findAllNodes(container, (n) => n.tagName === "BUTTON" && n.textContent.includes("حذف نهائياً"))[0];
+    await getProps(confirmDel).onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(workflowSnapshots[workflowSnapshots.length - 1]?.length, 1, "Delete should update GuidedJourneyBar roomProfiles");
+  } finally {
+    globalThis.fetch = origFetch;
+    ReactDOM.flushSync(() => root.unmount());
+  }
+});
