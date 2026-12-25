@@ -276,3 +276,97 @@ def test_live_ground_truth_export_compatible_with_pipeline_a_and_b(tmp_path: Pat
         assert gt_df_loaded is not None and len(gt_df_loaded) > 0
         orig_metrics = res_b["execution"]
         assert any(r["Stage"] == "original_localization" and r["Status"] == "Completed" for r in orig_metrics)
+
+
+def test_ground_truth_phase_alignment_matches_non_zero_person_start(tmp_path: Path):
+    from app.services.ground_truth_service import build_ground_truth_csv
+
+    settings = _make_settings(tmp_path)
+    app = create_app(settings)
+    with TestClient(app) as client:
+        headers = _auth_headers(client)
+        client.post("/api/devices/provision", json={"device_id": "rx-gt3"}, headers=headers).raise_for_status()
+        sess = client.post(
+            "/api/sessions",
+            json={
+                "name": "Phase Alignment GT Session",
+                "selected_receivers": ["rx-gt3"],
+                "schema_id": "vtw-default-rssi-v1",
+                "output_formats": ["CSV"],
+            },
+            headers=headers,
+        ).json()
+        sid = sess["session_id"]
+
+        # Conflict between align_offset_seconds and align_reference_utc rejected with 400
+        r_conflict = client.post(
+            f"/api/sessions/{sid}/ground-truth",
+            json={
+                "markers": [{"timestamp_utc": "2026-12-23T09:44:02.4Z", "person": "1", "x": 2.5, "y": 4.0}],
+                "room_length": 5.0,
+                "room_width": 8.0,
+                "format": "both",
+                "align_step_seconds": 5,
+                "align_offset_seconds": 2,
+                "align_reference_utc": "2026-12-23T09:44:02Z",
+            },
+            headers=headers,
+        )
+        assert r_conflict.status_code == 400
+
+        # Clicks around :02, :07, :12 ... (with person_start=12:44:02+03:00 == 09:44:02Z)
+        markers = []
+        for sec in range(2, 182, 5):
+            ts = (pd.Timestamp("2026-12-23T09:44:00Z") + pd.Timedelta(seconds=sec, milliseconds=400)).isoformat()
+            markers.append({"timestamp_utc": ts, "person": "1", "x": 2.5, "y": 4.0})
+
+        resp = client.post(
+            f"/api/sessions/{sid}/ground-truth",
+            json={
+                "markers": markers,
+                "room_length": 5.0,
+                "room_width": 8.0,
+                "format": "both",
+                "align_step_seconds": 5,
+                "align_offset_seconds": 2,
+                "filename": "phase_gt.csv",
+                "save_to_server": True,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+        gt_path = Path(resp.json()["ground_truth_path"])
+        gt_df = pd.read_csv(gt_path)
+        assert gt_df["Start"].iloc[0] == "2026-12-23T09:44:02+00:00"
+        assert gt_df["Start"].iloc[1] == "2026-12-23T09:44:07+00:00"
+
+        # Confirm align_reference_utc produces identical bytes
+        ref_bytes, _ = build_ground_truth_csv(
+            markers,
+            room_length=5.0,
+            room_width=8.0,
+            export_format="both",
+            align_step_seconds=5,
+            align_reference_utc="2026-12-23T09:44:02Z",
+        )
+        assert ref_bytes == gt_path.read_bytes()
+
+        # Verify PipelineBExecutor with person_start="12:44:02" retains all aligned GT rows!
+        meas_csv = tmp_path / "meas_phase.csv"
+        _create_measurement_csv_for_session(meas_csv, sid)
+        cfg_b = get_pipeline_defaults(PIPELINE_B_ID)
+        cfg_b["mode"] = "original"
+        cfg_b["day"] = "2026-12-23"
+        cfg_b["ref_start"], cfg_b["ref_end"] = "12:34:00", "12:41:00"
+        cfg_b["empty_start"], cfg_b["empty_end"] = "12:41:00", "12:42:00"
+        cfg_b["person_start"], cfg_b["person_end"] = "12:44:02", "12:47:02"
+        exec_b = PipelineBExecutor(
+            run_id="gt-phase-b",
+            file_paths=[meas_csv],
+            config=cfg_b,
+            output_dir=tmp_path / "out_phase_b",
+            ground_truth_path=gt_path,
+        )
+        exec_b.execute()
+        assert exec_b.cache.get("truth") is not None
+        assert len(exec_b.cache["truth"]) > 10

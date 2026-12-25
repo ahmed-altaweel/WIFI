@@ -36,6 +36,8 @@ class SessionGroundTruthExportRequest(BaseModel):
     room_width: float
     format: Literal["both", "pipeline_a", "pipeline_b"] = "both"
     align_step_seconds: Optional[int] = Field(default=None, ge=1, le=60)
+    align_offset_seconds: Optional[int] = Field(default=None, ge=0, le=59)
+    align_reference_utc: Optional[str] = None
     filename: Optional[str] = None
     save_to_server: bool = True
 
@@ -153,6 +155,7 @@ async def check_session_quality(
     session_id: str,
     request: Request,
     target_pipeline: Optional[str] = Query(default=None),
+    tz: str = Query(default="Etc/GMT-3"),
     _admin: str = Depends(get_current_admin),
 ):
     container = get_container(request)
@@ -161,7 +164,10 @@ async def check_session_quality(
             container.quality_checker.check_session_quality,
             session_id,
             target_pipeline=target_pipeline,
+            tz=tz,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -185,6 +191,8 @@ def export_session_ground_truth(
             room_width=payload.room_width,
             export_format=payload.format,
             align_step_seconds=payload.align_step_seconds,
+            align_offset_seconds=payload.align_offset_seconds,
+            align_reference_utc=payload.align_reference_utc,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

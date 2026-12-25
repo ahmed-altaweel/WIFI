@@ -42,6 +42,8 @@ def build_ground_truth_csv(
     room_width: float,
     export_format: GroundTruthFormat = "both",
     align_step_seconds: Optional[int] = None,
+    align_offset_seconds: Optional[int] = None,
+    align_reference_utc: Optional[str] = None,
 ) -> Tuple[bytes, Dict[str, Any]]:
     """Convert raw UTC markers into exact CSV bytes accepted by Pipeline A and/or Pipeline B.
 
@@ -67,6 +69,21 @@ def build_ground_truth_csv(
             raise ValueError("خطوة المحاذاة الزمنية يجب أن تكون بين 1 و 60 ثانية.")
         align_step_seconds = int(align_step_seconds)
 
+    ref_str = str(align_reference_utc).strip() if align_reference_utc is not None else ""
+    if align_offset_seconds is not None and ref_str:
+        raise ValueError("لا يمكن استخدام align_offset_seconds و align_reference_utc معاً.")
+
+    phase_s = 0.0
+    if align_offset_seconds is not None:
+        if isinstance(align_offset_seconds, bool) or int(align_offset_seconds) < 0 or int(align_offset_seconds) > 59:
+            raise ValueError("إزاحة المحاذاة الزمنية يجب أن تكون بين 0 و 59 ثانية.")
+        if align_step_seconds is not None:
+            phase_s = float(int(align_offset_seconds) % align_step_seconds)
+    elif ref_str:
+        ref_ts = _parse_utc_timestamp(ref_str)
+        if align_step_seconds is not None:
+            phase_s = float(int(ref_ts.floor("1s").timestamp()) % align_step_seconds)
+
     parsed_rows: List[Dict[str, Any]] = []
     for idx, item in enumerate(markers):
         person = str(item.get("person") if item.get("person") is not None else "").strip()
@@ -89,7 +106,7 @@ def build_ground_truth_csv(
         ts_utc = _parse_utc_timestamp(item.get("timestamp_utc"))
         if align_step_seconds is not None:
             epoch_s = ts_utc.timestamp()
-            snapped_s = math.floor((epoch_s + align_step_seconds / 2.0) / align_step_seconds) * align_step_seconds
+            snapped_s = phase_s + math.floor(((epoch_s - phase_s) + align_step_seconds / 2.0) / align_step_seconds) * align_step_seconds
             start_ts = pd.Timestamp(snapped_s, unit="s", tz=timezone.utc)
         else:
             start_ts = ts_utc.floor("1s")

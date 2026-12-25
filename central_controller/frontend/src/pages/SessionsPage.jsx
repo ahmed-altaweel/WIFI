@@ -1032,7 +1032,7 @@ export function SessionsPage({
 
               <LiveGroundTruthLogger
                 session={currentSession}
-                isRecording={currentSession.status === "Recording" || hasActiveRecordings}
+                isRecording={currentSession.status === "Recording" || recordings.some((r) => r.status === "Recording")}
                 reconnectCount={reconnectCount}
               />
 

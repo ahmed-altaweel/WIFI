@@ -51,6 +51,7 @@ export function LiveGroundTruthLogger({
   const [personLabel, setPersonLabel] = useState("1");
   const [exportFormat, setExportFormat] = useState("both");
   const [alignStep, setAlignStep] = useState("5");
+  const [alignOffset, setAlignOffset] = useState("");
   const [clockState, setClockState] = useState({ synced: false, offsetMs: 0, error: "" });
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [saving, setSaving] = useState(false);
@@ -98,7 +99,7 @@ export function LiveGroundTruthLogger({
     });
   }, [sessionId, roomLength, roomWidth, cellSize, selectedProfileId, devices, markers]);
 
-  // Load room profiles for quick map geometry
+  // Load room profiles for quick map geometry (refresh on reconnect)
   useEffect(() => {
     let active = true;
     apiRequest("/api/room-profiles")
@@ -109,7 +110,7 @@ export function LiveGroundTruthLogger({
     return () => {
       active = false;
     };
-  }, []);
+  }, [reconnectCount]);
 
   const syncServerClock = useCallback(async () => {
     try {
@@ -199,6 +200,9 @@ export function LiveGroundTruthLogger({
         filename: `gt_${sessionId}.csv`,
         save_to_server: saveToServer,
       };
+      if (exportFormat !== "pipeline_a" && alignStep && alignOffset !== "") {
+        payload.align_offset_seconds = Number(alignOffset);
+      }
       const res = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/ground-truth`, {
         method: "POST",
         body: JSON.stringify(payload),
@@ -232,6 +236,11 @@ export function LiveGroundTruthLogger({
 
   if (!session) return null;
 
+  const effectiveLength = Number(roomLength) || 5;
+  const effectiveWidth = Number(roomWidth) || 8;
+  const outOfBoundsMarkers = markers.filter(
+    (m) => Number(m.x) < 0 || Number(m.x) > effectiveLength || Number(m.y) < 0 || Number(m.y) > effectiveWidth
+  );
   const syncedClockDisplay = formatUtcClock(nowTick + clockState.offsetMs);
 
   return (
@@ -266,6 +275,12 @@ export function LiveGroundTruthLogger({
       {!isRecording && (
         <div className="alert alert-info">
           وضع المعاينة: النقر المباشر على خريطة الغرفة يُفعّل تلقائياً أثناء التسجيل النشط للجلسة (مع إمكانية مراجعة وتصدير العلامات المسجلة).
+        </div>
+      )}
+
+      {outOfBoundsMarkers.length > 0 && (
+        <div className="alert alert-warning">
+          تنبيه: يوجد {outOfBoundsMarkers.length} علامة خارج أبعاد الغرفة الحالية ({effectiveLength}×{effectiveWidth} م)؛ عدّل الأبعاد أو احذف العلامات الخارجة قبل الحفظ.
         </div>
       )}
 
@@ -437,19 +452,38 @@ export function LiveGroundTruthLogger({
               </select>
             </div>
             {exportFormat !== "pipeline_a" && (
-              <div className="field-group">
-                <label className="field-label" htmlFor="gt-align-step">محاذاة المسار ب (Start)</label>
-                <select
-                  id="gt-align-step"
-                  className="select"
-                  value={alignStep}
-                  onChange={(e) => setAlignStep(e.target.value)}
-                >
-                  <option value="">ثانية كاملة (بدون تقريب خطوة)</option>
-                  <option value="1">كل 1 ثانية</option>
-                  <option value="5">كل 5 ثوانٍ (افتراضي)</option>
-                </select>
-              </div>
+              <>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="gt-align-step">محاذاة المسار ب (Start)</label>
+                  <select
+                    id="gt-align-step"
+                    className="select"
+                    value={alignStep}
+                    onChange={(e) => setAlignStep(e.target.value)}
+                  >
+                    <option value="">ثانية كاملة (بدون تقريب خطوة)</option>
+                    <option value="1">كل 1 ثانية</option>
+                    <option value="5">كل 5 ثوانٍ (افتراضي)</option>
+                  </select>
+                </div>
+                {alignStep && (
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="gt-align-offset">إزاحة نافذة المسار ب (ث · اختياري)</label>
+                    <input
+                      id="gt-align-offset"
+                      type="number"
+                      min="0"
+                      max="59"
+                      step="1"
+                      dir="ltr"
+                      className="input mono"
+                      placeholder="0 (افتراضي)"
+                      value={alignOffset}
+                      onChange={(e) => setAlignOffset(e.target.value)}
+                    />
+                  </div>
+                )}
+              </>
             )}
           </div>
 
