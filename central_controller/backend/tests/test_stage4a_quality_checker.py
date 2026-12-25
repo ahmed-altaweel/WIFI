@@ -243,3 +243,129 @@ def test_quality_checker_session_and_experiment_endpoints_readonly(tmp_path: Pat
 
         for p in saved_paths:
             assert _sha256(p) == before_shas[str(p)], "Quality endpoints must leave measurement CSVs untouched"
+
+
+def test_quality_checker_file_path_allowlist_and_tz_parsing(tmp_path: Path):
+    settings = _make_settings(tmp_path)
+    app = create_app(settings)
+
+    ds_dir = settings.data_dir / "datasets" / "uploaded-qc01"
+    ds_dir.mkdir(parents=True, exist_ok=True)
+    good_csv = ds_dir / "good_part.csv"
+    bad_csv = ds_dir / "bad_part.csv"
+
+    # Build good_part with naive local timestamps in Etc/GMT-3 (12:34:00 .. 12:34:58) and 18 valid links
+    rng = np.random.default_rng(11)
+    start_local = pd.Timestamp("2026-12-25 12:34:00")
+    good_rows = []
+    for k in range(30):
+        ts_str = (start_local + pd.Timedelta(seconds=k * 2)).strftime("%Y-%m-%d %H:%M:%S")
+        for r in range(1, 4):
+            for t in range(1, 7):
+                good_rows.append(
+                    {
+                        "Scan_Start": ts_str,
+                        "Receiver": f"RX{r}",
+                        "Transmitter": f"TX{t}",
+                        "RSSI_dBm": round(float(-53.0 + rng.normal(0.0, 0.8)), 2),
+                        "Status": "detected",
+                    }
+                )
+    pd.DataFrame(good_rows).to_csv(good_csv, index=False)
+
+    # bad_part has UTC-offset timestamps matching the exact same minute (09:34:00Z .. 09:34:58Z)
+    # with 80% missing readings across 60 steps so unfiltered check fails (>= 30% missing),
+    # while filtered good_part succeeds.
+    _write_synthetic_dataset(
+        bad_csv,
+        n_rx=3,
+        n_tx=6,
+        n_steps=60,
+        cadence_s=1,
+        missing_prob=0.8,
+        stuck_links=0,
+        seed=22,
+    )
+    # Rewrite bad_part timestamps to 2026-12-25T09:34:00+00:00 .. so duration with Etc/GMT-3 naive is ~59s, not 3h
+    bad_df = pd.read_csv(bad_csv)
+    bad_start_utc = pd.Timestamp("2026-12-25T09:34:00+00:00")
+    bad_df["Timestamp"] = [
+        (bad_start_utc + pd.Timedelta(seconds=i // 18)).isoformat() for i in range(len(bad_df))
+    ]
+    bad_df.to_csv(bad_csv, index=False)
+
+    (ds_dir / "dataset_manifest.json").write_text(
+        json.dumps({"experiment_id": "uploaded-qc01", "name": "QC Allowlist DS", "source_type": "uploaded"}),
+        encoding="utf-8",
+    )
+
+    # Other experiment and outside arbitrary files that must NEVER be readable via quality-check
+    other_ds = settings.data_dir / "datasets" / "uploaded-other02"
+    other_ds.mkdir(parents=True, exist_ok=True)
+    other_csv = other_ds / "other.csv"
+    _write_synthetic_dataset(other_csv, n_rx=1, n_tx=2, n_steps=5)
+    (other_ds / "dataset_manifest.json").write_text(
+        json.dumps({"experiment_id": "uploaded-other02", "name": "Other DS", "source_type": "uploaded"}),
+        encoding="utf-8",
+    )
+    outside_csv = tmp_path / "secret_outside.csv"
+    _write_synthetic_dataset(outside_csv, n_rx=1, n_tx=2, n_steps=5)
+
+    good_sha = _sha256(good_csv)
+    outside_sha = _sha256(outside_csv)
+
+    with TestClient(app) as client:
+        headers = _auth_headers(client)
+
+        # Unfiltered with tz=Etc/GMT-3 aligns naive 12:34+03 and 09:34Z to the same 58s span
+        r_all = client.get(
+            "/api/processing/experiments/uploaded-qc01/quality-check",
+            params={"tz": "Etc/GMT-3"},
+            headers=headers,
+        )
+        assert r_all.status_code == 200, r_all.text
+        body_all = r_all.json()
+        assert body_all["metrics"]["file_count"] == 2
+        assert body_all["metrics"]["duration_seconds"] < 120.0
+        assert body_all["recommendation_code"] == "re_record"
+
+        # Filtered strictly to good_part.csv -> healthy "تابع للمعالجة"
+        r_good = client.get(
+            "/api/processing/experiments/uploaded-qc01/quality-check",
+            params=[("tz", "Etc/GMT-3"), ("file_path", str(good_csv))],
+            headers=headers,
+        )
+        assert r_good.status_code == 200, r_good.text
+        body_good = r_good.json()
+        assert body_good["metrics"]["file_count"] == 1
+        assert body_good["metrics"]["valid_links_count"] == 18
+        assert body_good["recommendation_code"] == "proceed"
+
+        # Arbitrary outside file or another experiment's file must return 400
+        for forbidden_path in (outside_csv, other_csv):
+            r_bad_fp = client.get(
+                "/api/processing/experiments/uploaded-qc01/quality-check",
+                params={"file_path": str(forbidden_path)},
+                headers=headers,
+            )
+            assert r_bad_fp.status_code == 400, f"Expected 400 for {forbidden_path}, got {r_bad_fp.status_code}"
+
+        # Invalid timezone and traversal experiment_id return 400
+        assert (
+            client.get(
+                "/api/processing/experiments/uploaded-qc01/quality-check",
+                params={"tz": "Invalid/Timezone"},
+                headers=headers,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.get(
+                "/api/processing/experiments/..bad/quality-check",
+                headers=headers,
+            ).status_code
+            == 400
+        )
+
+    assert _sha256(good_csv) == good_sha
+    assert _sha256(outside_csv) == outside_sha

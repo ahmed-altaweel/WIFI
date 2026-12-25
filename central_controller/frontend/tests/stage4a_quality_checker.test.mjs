@@ -158,3 +158,98 @@ test("Stage 4A: QualityReportPanel renders recommendation badges, KPIs, and link
     ReactDOM.flushSync(() => root.unmount());
   }
 });
+
+test("Stage 4A: ProcessingPage forwards selected file_path and tz to experiment quality-check", async () => {
+  const { ProcessingPage } = await loadFrontendModule("src/pages/ProcessingPage.jsx");
+  const { saveAuth } = await loadFrontendModule("src/api/client.js");
+  saveAuth("tok-valid", "admin");
+
+  const origFetch = globalThis.fetch;
+  const qualityUrls = [];
+
+  const mockExp = {
+    experiment_id: "uploaded-qc-fe",
+    name: "QC FE",
+    source_type: "uploaded",
+    file_count: 2,
+    non_empty_file_count: 2,
+    total_rows: 40,
+    duration_seconds: 30,
+    canonical_receivers: ["RX1", "RX2"],
+    transmitters: ["TX1"],
+    status_counts: { OK: 40 },
+    recommended_status_ok: "OK",
+    bssid_tx_map: {},
+    warnings: [],
+    files: [
+      { file_path: "/data/part1.csv", filename: "part1.csv", row_count: 20, file_size_bytes: 256, schema_type: "receiver_agent", columns: ["Timestamp", "Receiver_ID", "Transmitter_ID", "RSSI_dBm", "Status"] },
+      { file_path: "/data/part2.csv", filename: "part2.csv", row_count: 20, file_size_bytes: 256, schema_type: "receiver_agent", columns: ["Timestamp", "Receiver_ID", "Transmitter_ID", "RSSI_dBm", "Status"] },
+    ],
+  };
+
+  globalThis.fetch = async (url) => {
+    const sUrl = String(url);
+    if (sUrl === "/api/processing/experiments") return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => [mockExp] };
+    if (sUrl === "/api/processing/pipelines") {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => [
+          {
+            pipeline_id: "pipeline_a_v5",
+            name: "Pipeline A",
+            notebook_source: "v5.ipynb",
+            description: "desc",
+            stages: [{ stage_id: "s1", stage_order: 1, stage_name: "S1" }],
+            defaults: { tz: "Etc/GMT-3", room_length: 5, room_width: 8, devices: {} },
+            schema: [],
+          },
+        ],
+      };
+    }
+    if (sUrl.startsWith("/api/processing/experiments/uploaded-qc-fe/quality-check")) {
+      qualityUrls.push(sUrl);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => ({
+          recommendation_code: "proceed",
+          recommendation_label: "تابع للمعالجة",
+          badge_variant: "success",
+          summary_ar: "سليم",
+          causes: [],
+          metrics: { valid_links_count: 18, min_valid_links_threshold: 18, pipeline_a_ready: true, pipeline_b_ready: true },
+          links: [],
+        }),
+      };
+    }
+    return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => [] };
+  };
+
+  const container = makeNode("DIV");
+  const root = createRoot(container);
+  try {
+    ReactDOM.flushSync(() => root.render(React.createElement(ProcessingPage, {})));
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Uncheck part2.csv so only part1.csv remains selected
+    const checkboxes = findAllNodes(container, (n) => n.tagName === "INPUT" && getProps(n)?.type === "checkbox");
+    assert.ok(checkboxes.length >= 2);
+    ReactDOM.flushSync(() => getProps(checkboxes[1]).onChange({ target: { checked: false } }));
+
+    const btn = findAllNodes(container, (n) => n.tagName === "BUTTON" && n.textContent.includes("فحص جودة البيانات"))[0];
+    assert.ok(btn);
+    await getProps(btn).onClick();
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(qualityUrls.length, 1);
+    assert.ok(qualityUrls[0].includes("tz=Etc%2FGMT-3"));
+    assert.ok(qualityUrls[0].includes("file_path=%2Fdata%2Fpart1.csv"));
+    assert.ok(!qualityUrls[0].includes("part2.csv"), "Unchecked file must not be sent to quality-check");
+  } finally {
+    globalThis.fetch = origFetch;
+    ReactDOM.flushSync(() => root.unmount());
+  }
+});

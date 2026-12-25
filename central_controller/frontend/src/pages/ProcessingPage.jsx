@@ -613,11 +613,23 @@ export function ProcessingPage({
 
   const handleCheckExperimentQuality = async (pipelineOverride = expQualityTarget) => {
     if (!selectedExpId) return;
+    if ((selectedExperiment?.files || []).some((f) => f.row_count > 0) && (selectedFiles || []).length === 0) {
+      setExpQualityError("يرجى تضمين ملف قياس واحد على الأقل لفحص الجودة.");
+      return;
+    }
     setExpQualityLoading(true);
     setExpQualityError("");
     try {
-      const q = pipelineOverride ? `?target_pipeline=${encodeURIComponent(pipelineOverride)}` : "";
-      const res = await apiRequest(`/api/processing/experiments/${encodeURIComponent(selectedExpId)}/quality-check${q}`);
+      const params = new URLSearchParams();
+      if (pipelineOverride) params.set("target_pipeline", pipelineOverride);
+      if (currentConfig?.tz) params.set("tz", currentConfig.tz);
+      for (const fp of selectedFiles || []) {
+        params.append("file_path", fp);
+      }
+      const qs = params.toString();
+      const res = await apiRequest(
+        `/api/processing/experiments/${encodeURIComponent(selectedExpId)}/quality-check${qs ? `?${qs}` : ""}`
+      );
       setExpQualityReport(res);
     } catch (err) {
       setExpQualityError(err.message);

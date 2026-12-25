@@ -101,6 +101,8 @@ async def check_experiment_quality(
     experiment_id: str,
     request: Request,
     target_pipeline: Optional[str] = Query(default=None),
+    tz: str = Query(default="Etc/GMT-3"),
+    file_path: Optional[List[str]] = Query(default=None),
     _admin: str = Depends(get_current_admin),
 ):
     container = get_container(request)
@@ -109,7 +111,11 @@ async def check_experiment_quality(
             container.quality_checker.check_experiment_quality,
             experiment_id,
             target_pipeline=target_pipeline,
+            tz=tz,
+            file_paths=file_path,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

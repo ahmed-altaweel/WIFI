@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -62,7 +63,47 @@ def _canonicalize_series(series: pd.Series) -> pd.Series:
     return s.map(mapping)
 
 
-def _parse_timestamps_vectorized(raw_series: pd.Series) -> pd.Series:
+def _validate_experiment_id(experiment_id: str) -> str:
+    raw = str(experiment_id or "").strip()
+    if not raw or "/" in raw or "\\" in raw or ".." in raw or "\x00" in raw:
+        raise ValueError("معرّف التجربة غير صالح.")
+    return raw
+
+
+def _validate_timezone(tz: str) -> str:
+    tz_clean = str(tz or "Etc/GMT-3").strip()
+    try:
+        ZoneInfo(tz_clean)
+    except Exception as exc:
+        raise ValueError(f"المنطقة الزمنية غير صالحة: {tz_clean}") from exc
+    return tz_clean
+
+
+def _filter_allowed_paths(
+    discovered_paths: List[Path],
+    file_paths: Optional[Sequence[str]],
+) -> List[Path]:
+    if file_paths is None:
+        return discovered_paths
+    allowed_map = {str(p.resolve()): p.resolve() for p in discovered_paths}
+    selected: List[Path] = []
+    seen_sel: set[str] = set()
+    for raw_fp in file_paths:
+        fp_str = str(raw_fp or "").strip()
+        if not fp_str or "\x00" in fp_str:
+            raise ValueError("مسار الملف المحدد غير صالح.")
+        resolved = str(Path(fp_str).resolve())
+        if resolved not in allowed_map:
+            raise ValueError("أحد مسارات الملفات المحددة لا ينتمي إلى هذه التجربة.")
+        if resolved not in seen_sel:
+            seen_sel.add(resolved)
+            selected.append(allowed_map[resolved])
+    if not selected:
+        raise ValueError("يرجى اختيار ملف قياس واحد على الأقل.")
+    return selected
+
+
+def _parse_timestamps_vectorized(raw_series: pd.Series, tz: str = "Etc/GMT-3") -> pd.Series:
     if raw_series.empty:
         return pd.Series([], index=raw_series.index, dtype="datetime64[ns, UTC]")
     num = pd.to_numeric(raw_series, errors="coerce")
@@ -70,7 +111,16 @@ def _parse_timestamps_vectorized(raw_series: pd.Series) -> pd.Series:
         med = float(num.median())
         sec = num / (1000.0 if med > 1e11 else 1.0)
         return pd.to_datetime(sec, unit="s", utc=True, errors="coerce")
-    return pd.to_datetime(raw_series, format="mixed", utc=True, errors="coerce")
+    dt = pd.to_datetime(raw_series, format="mixed", errors="coerce")
+    if pd.api.types.is_datetime64_any_dtype(dt):
+        if dt.dt.tz is None:
+            dt = dt.dt.tz_localize(tz, ambiguous="NaT", nonexistent="NaT")
+        return dt.dt.tz_convert("UTC")
+    return pd.to_datetime(
+        dt.map(lambda x: x.tz_localize(tz) if pd.notna(x) and getattr(x, "tzinfo", None) is None else x),
+        utc=True,
+        errors="coerce",
+    )
 
 
 class QualityCheckerService:
@@ -137,7 +187,8 @@ class QualityCheckerService:
 
     def _discover_experiment_files_readonly(self, experiment_id: str) -> Tuple[List[Path], Dict[str, str], Optional[str]]:
         """Locate CSV files for an experiment without altering discovery.py or any files."""
-        bssid_map, sess_info = self._load_bssid_tx_map(session_id=experiment_id)
+        safe_id = _validate_experiment_id(experiment_id)
+        bssid_map, sess_info = self._load_bssid_tx_map(session_id=safe_id)
         if sess_info:
             csv_paths: List[Path] = []
             seen: set[str] = set()
@@ -151,18 +202,17 @@ class QualityCheckerService:
 
         # Uploaded dataset folder check
         datasets_root = (self.settings.data_dir / "datasets").resolve()
-        if experiment_id.startswith("uploaded-"):
-            safe_id = Path(experiment_id).name
+        if safe_id.startswith("uploaded-"):
             ds_dir = (datasets_root / safe_id).resolve()
-            if safe_id == experiment_id and ds_dir.is_relative_to(datasets_root) and ds_dir.is_dir():
+            if ds_dir.is_relative_to(datasets_root) and ds_dir.is_dir():
                 manifest_path = ds_dir / "dataset_manifest.json"
-                label = experiment_id
+                label = safe_id
                 if manifest_path.is_file():
                     try:
-                        label = json.loads(manifest_path.read_text(encoding="utf-8")).get("name") or experiment_id
+                        label = json.loads(manifest_path.read_text(encoding="utf-8")).get("name") or safe_id
                     except Exception:
                         pass
-                return sorted(ds_dir.glob("*.csv")), bssid_map, label
+                return sorted(p.resolve() for p in ds_dir.glob("*.csv") if p.is_file()), bssid_map, label
 
         # Fallback: scan storage root and datasets for standalone/session CSVs matching experiment_id
         csv_paths = []
@@ -175,7 +225,7 @@ class QualityCheckerService:
                 rp = str(p.resolve())
                 if rp in seen:
                     continue
-                if experiment_id == f"standalone-{p.stem}":
+                if safe_id == f"standalone-{p.stem}":
                     seen.add(rp)
                     csv_paths.append(p.resolve())
                     continue
@@ -185,22 +235,26 @@ class QualityCheckerService:
                     continue
                 if "Session_ID" in head.columns:
                     sids = {str(x).strip() for x in head["Session_ID"].dropna() if str(x).strip()}
-                    if experiment_id in sids:
+                    if safe_id in sids:
                         seen.add(rp)
                         csv_paths.append(p.resolve())
         if csv_paths:
-            return csv_paths, bssid_map, experiment_id
-        raise KeyError(f"Experiment '{experiment_id}' not found")
+            return csv_paths, bssid_map, safe_id
+        raise KeyError(f"Experiment '{safe_id}' not found")
 
     def check_session_quality(
         self,
         session_id: str,
         *,
         target_pipeline: Optional[str] = None,
+        tz: str = "Etc/GMT-3",
+        file_paths: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
-        bssid_map, sess_info = self._load_bssid_tx_map(session_id=session_id)
+        safe_id = _validate_experiment_id(session_id)
+        tz_clean = _validate_timezone(tz)
+        bssid_map, sess_info = self._load_bssid_tx_map(session_id=safe_id)
         if not sess_info:
-            raise KeyError(f"Session '{session_id}' not found")
+            raise KeyError(f"Session '{safe_id}' not found")
 
         csv_paths: List[Path] = []
         seen: set[str] = set()
@@ -235,21 +289,23 @@ class QualityCheckerService:
                     continue
                 if "Session_ID" in head.columns:
                     sids = {str(x).strip() for x in head["Session_ID"].dropna() if str(x).strip()}
-                    if session_id in sids:
+                    if safe_id in sids:
                         seen.add(rp)
                         csv_paths.append(p.resolve())
 
+        filtered_paths = _filter_allowed_paths(csv_paths, file_paths)
         expected_receivers = [_canonical_id(r) for r in (sess_info["selected_receivers"] or []) if _canonical_id(r)]
         return self.analyze_csv_files(
-            csv_paths,
+            filtered_paths,
             scope_type="session",
-            scope_id=session_id,
+            scope_id=safe_id,
             scope_label=sess_info["name"],
             bssid_tx_map=bssid_map,
             expected_receivers=expected_receivers,
             pending_csv_uploads=pending_uploads,
             failed_csv_uploads=failed_uploads,
             target_pipeline=target_pipeline,
+            tz=tz_clean,
         )
 
     def check_experiment_quality(
@@ -257,19 +313,30 @@ class QualityCheckerService:
         experiment_id: str,
         *,
         target_pipeline: Optional[str] = None,
+        tz: str = "Etc/GMT-3",
+        file_paths: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
-        _, sess_info = self._load_bssid_tx_map(session_id=experiment_id)
+        safe_id = _validate_experiment_id(experiment_id)
+        tz_clean = _validate_timezone(tz)
+        _, sess_info = self._load_bssid_tx_map(session_id=safe_id)
         if sess_info:
-            return self.check_session_quality(experiment_id, target_pipeline=target_pipeline)
-        csv_paths, bssid_map, label = self._discover_experiment_files_readonly(experiment_id)
+            return self.check_session_quality(
+                safe_id,
+                target_pipeline=target_pipeline,
+                tz=tz_clean,
+                file_paths=file_paths,
+            )
+        csv_paths, bssid_map, label = self._discover_experiment_files_readonly(safe_id)
+        filtered_paths = _filter_allowed_paths(csv_paths, file_paths)
         return self.analyze_csv_files(
-            csv_paths,
+            filtered_paths,
             scope_type="experiment",
-            scope_id=experiment_id,
-            scope_label=label or experiment_id,
+            scope_id=safe_id,
+            scope_label=label or safe_id,
             bssid_tx_map=bssid_map,
             expected_receivers=[],
             target_pipeline=target_pipeline,
+            tz=tz_clean,
         )
 
     def analyze_csv_files(
@@ -284,7 +351,9 @@ class QualityCheckerService:
         pending_csv_uploads: int = 0,
         failed_csv_uploads: int = 0,
         target_pipeline: Optional[str] = None,
+        tz: str = "Etc/GMT-3",
     ) -> Dict[str, Any]:
+        tz_clean = _validate_timezone(tz)
         bssid_map = {k.strip().lower(): _canonical_id(v) for k, v in (bssid_tx_map or {}).items() if k and v}
         expected_rx = sorted({_canonical_id(r) for r in (expected_receivers or []) if _canonical_id(r)})
 
@@ -316,7 +385,7 @@ class QualityCheckerService:
             tx_col = next((c for c in ("Transmitter", "Transmitter_ID", "tx") if c in cols), None)
 
             ts_series = (
-                _parse_timestamps_vectorized(df_part[time_col])
+                _parse_timestamps_vectorized(df_part[time_col], tz=tz_clean)
                 if time_col
                 else pd.Series(pd.NaT, index=df_part.index, dtype="datetime64[ns, UTC]")
             )
