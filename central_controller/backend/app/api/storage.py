@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -91,9 +92,15 @@ def download_by_relative_path(
     _admin: str = Depends(get_current_admin),
 ):
     sm = get_container(request).storage_manager
-    root = sm.get_default_root()
+    root = sm.get_default_root().resolve()
+    raw_rel = (path or "").strip()
+    if not raw_rel or "\x00" in raw_rel or Path(raw_rel).is_absolute():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid relative storage path")
+    resolved_target = (root / raw_rel).resolve()
+    if resolved_target == root or not resolved_target.is_relative_to(root):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Requested path escapes storage root")
     try:
-        candidate = sm.resolve_download_path(str((root / path).resolve()))
+        candidate = sm.resolve_download_path(str(resolved_target))
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except FileNotFoundError as exc:

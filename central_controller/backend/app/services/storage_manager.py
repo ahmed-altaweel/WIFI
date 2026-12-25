@@ -186,8 +186,13 @@ class StorageManager:
         return candidate
 
     def browse_files(self, subdir: Optional[str] = None) -> List[Dict[str, Any]]:
-        root = self.get_default_root()
-        target = (root / subdir).resolve() if subdir else root
+        root = self.get_default_root().resolve()
+        if subdir:
+            if "\x00" in subdir or Path(subdir).is_absolute():
+                raise PermissionError("Access outside storage root denied.")
+            target = (root / subdir).resolve()
+        else:
+            target = root
         if not target.is_relative_to(root):
             raise PermissionError("Access outside storage root denied.")
         if not target.exists():

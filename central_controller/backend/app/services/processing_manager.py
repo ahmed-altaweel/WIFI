@@ -108,14 +108,37 @@ class ProcessingManager:
                         ),
                     )
 
+    @staticmethod
+    def _validate_single_segment(raw_value: str, label: str = "المعرّف") -> str:
+        raw = (raw_value or "").strip()
+        if not raw:
+            raise ValueError(f"{label} مطلوب.")
+        if raw in (".", "..") or ".." in raw or "/" in raw or "\\" in raw or "\x00" in raw or Path(raw).name != raw:
+            raise PermissionError(f"{label} غير مسموح به.")
+        return raw
+
+    def _resolve_run_dir(self, run_id: str, *, require_exists: bool = True) -> Path:
+        raw_id = self._validate_single_segment(run_id, "معرّف التشغيل")
+        runs_root = self.settings.processing_runs_dir.resolve()
+        run_dir = (runs_root / raw_id).resolve()
+        if run_dir == runs_root or not run_dir.is_relative_to(runs_root):
+            raise PermissionError("مسار التشغيل خارج الدليل المسموح به.")
+        if require_exists:
+            with self.db_manager.session() as db:
+                row = self.repo.get_run(db, raw_id)
+                if not row:
+                    raise KeyError(f"Run '{raw_id}' not found")
+        return run_dir
+
     # ---- Discovery ----
     def list_experiments(self, tz: str = "Etc/GMT-3") -> List[Dict[str, Any]]:
         return self.discovery.discover_experiments(tz=tz)
 
     def get_experiment_preview(self, experiment_id: str, tz: str = "Etc/GMT-3", limit: int = 40) -> Dict[str, Any]:
-        exp = self.discovery.get_experiment(experiment_id, tz=tz)
+        safe_id = self._validate_single_segment(experiment_id, "معرّف التجربة")
+        exp = self.discovery.get_experiment(safe_id, tz=tz)
         if not exp:
-            raise KeyError(f"Experiment '{experiment_id}' not found")
+            raise KeyError(f"Experiment '{safe_id}' not found")
         paths = [Path(f["file_path"]) for f in exp["files"] if f["row_count"] > 0]
         if not paths:
             return {"experiment": exp, "sample": {"columns": [], "rows": [], "total_rows": 0}, "timeline": []}
@@ -436,12 +459,12 @@ class ProcessingManager:
         return exp
 
     def delete_uploaded_dataset(self, experiment_id: str) -> None:
-        safe_id = Path(experiment_id).name
-        if safe_id != experiment_id or not safe_id.startswith("uploaded-"):
+        safe_id = self._validate_single_segment(experiment_id, "معرّف مجموعة البيانات")
+        if not safe_id.startswith("uploaded-"):
             raise ValueError("لا يمكن حذف إلا ملفات البيانات المرفوعة يدوياً.")
         datasets_root = (self.settings.data_dir / "datasets").resolve()
         target_dir = (datasets_root / safe_id).resolve()
-        if not target_dir.is_relative_to(datasets_root) or not target_dir.is_dir():
+        if target_dir == datasets_root or not target_dir.is_relative_to(datasets_root) or not target_dir.is_dir():
             raise KeyError(f"Dataset '{experiment_id}' not found")
         if not (target_dir / "dataset_manifest.json").is_file():
             raise KeyError(f"Dataset '{experiment_id}' not found")
@@ -821,17 +844,22 @@ class ProcessingManager:
             }
 
     def resolve_media_path(self, run_id: str, rel_path: str) -> Path:
-        base = (self.settings.processing_runs_dir / run_id).resolve()
-        cand = (base / rel_path).resolve()
-        if not cand.is_relative_to(base):
+        base = self._resolve_run_dir(run_id, require_exists=True)
+        raw_rel = (rel_path or "").strip()
+        if not raw_rel or "\x00" in raw_rel or Path(raw_rel).is_absolute():
+            raise PermissionError("Invalid media path")
+        cand = (base / raw_rel).resolve()
+        if cand == base or not cand.is_relative_to(base):
             raise PermissionError("Invalid media path")
         if not cand.is_file():
             raise FileNotFoundError("Media file not found")
         return cand
 
     def build_export_bundle(self, run_id: str, fmt: str = "bundle") -> tuple[bytes, str, str]:
+        if fmt not in ("bundle", "json", "report"):
+            raise ValueError(f"Unsupported export format '{fmt}'")
+        out_dir = self._resolve_run_dir(run_id, require_exists=True)
         run_detail = self.get_run(run_id)
-        out_dir = (self.settings.processing_runs_dir / run_id).resolve()
 
         if fmt == "json":
             stages_full = {}

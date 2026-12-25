@@ -63,6 +63,10 @@ def preview_experiment(
 ):
     try:
         return get_container(request).processing_manager.get_experiment_preview(experiment_id, tz=tz, limit=limit)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -277,6 +281,8 @@ def delete_uploaded_dataset(
     container = get_container(request)
     try:
         container.processing_manager.delete_uploaded_dataset(experiment_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
@@ -397,7 +403,9 @@ def get_run_media(
         path = get_container(request).processing_manager.resolve_media_path(run_id, rel_path)
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except FileNotFoundError as exc:
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (FileNotFoundError, KeyError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return FileResponse(path=str(path), filename=path.name)
 
@@ -411,6 +419,10 @@ def export_run(
 ):
     try:
         content, filename, media_type = get_container(request).processing_manager.build_export_bundle(run_id, fmt=fmt)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return Response(
