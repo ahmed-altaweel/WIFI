@@ -19,8 +19,9 @@ class WebSocketManager:
         self._connections: Set[WebSocket] = set()
         self._activity_log: Deque[Dict[str, Any]] = deque(maxlen=max_activity_history)
 
-    async def connect(self, websocket: WebSocket) -> None:
-        await websocket.accept()
+    async def connect(self, websocket: WebSocket, *, already_accepted: bool = False) -> None:
+        if not already_accepted:
+            await websocket.accept()
         self._connections.add(websocket)
         logger.debug("WebSocket client connected (total=%d)", len(self._connections))
 

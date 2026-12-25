@@ -13,8 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import audit, auth, devices, networks, processing, room_profiles, schemas, sessions, storage, uploads, ws
 from app.core.config import Settings, get_settings
-from app.core.logging_config import setup_logging
-from app.core.security import hash_password
+from app.core.logging_config import install_token_redaction_filters, setup_logging
+from app.core.security import LoginAttemptThrottler, hash_password
 from app.database.connection import DatabaseManager
 from app.database.repositories.command_repo import UserRepository
 from app.mqtt.broker_client import ControllerMQTTClient
@@ -45,6 +45,8 @@ class ServiceContainer:
 
         self.user_repo = UserRepository()
         self.state_lock = threading.RLock()
+        self._setup_lock = threading.Lock()
+        self._login_throttler = LoginAttemptThrottler(window_seconds=60.0, max_failures=5, max_keys=4096)
         self.ws_manager = WebSocketManager()
         self.audit_service = AuditService(self.db_manager)
         self.schema_manager = SchemaManager(self.db_manager)
@@ -122,6 +124,7 @@ async def _background_monitor(container: ServiceContainer, stop_event: asyncio.E
 
 def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     setup_logging()
+    install_token_redaction_filters()
     settings = custom_settings or get_settings()
 
     @asynccontextmanager
@@ -181,7 +184,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=True,
+        allow_credentials=("*" not in settings.cors_origins),
         allow_methods=["*"],
         allow_headers=["*"],
     )

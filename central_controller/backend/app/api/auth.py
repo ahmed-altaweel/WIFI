@@ -35,45 +35,60 @@ def auth_status(request: Request):
 @router.post("/auth/setup", response_model=TokenResponse)
 def setup_initial_admin(payload: AuthCredentials, request: Request):
     container = get_container(request)
-    with container.db_manager.session() as db:
-        if container.user_repo.count(db) > 0:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Administrator account already exists. Please sign in.",
+    username = payload.username.strip()
+    with container._setup_lock:
+        with container.db_manager.session() as db:
+            if container.user_repo.count(db) > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Administrator account already exists. Please sign in.",
+                )
+            container.user_repo.create(
+                db,
+                username=username,
+                password_hash=hash_password(payload.password),
+                role="admin",
             )
-        container.user_repo.create(
-            db,
-            username=payload.username.strip(),
-            password_hash=hash_password(payload.password),
-            role="admin",
-        )
     container.audit_service.log(
-        actor=payload.username.strip(),
+        actor=username,
         action="admin_setup",
         target_type="user",
-        target_id=payload.username.strip(),
+        target_id=username,
         ip_address=request.client.host if request.client else None,
     )
     token = create_access_token(
-        subject=payload.username.strip(),
+        subject=username,
         role="admin",
         secret=container.settings.jwt_secret,
         algorithm=container.settings.jwt_algorithm,
         expire_minutes=container.settings.jwt_expire_minutes,
     )
-    return TokenResponse(access_token=token, username=payload.username.strip())
+    return TokenResponse(access_token=token, username=username)
 
 
 @router.post("/auth/login", response_model=TokenResponse)
 def login(payload: AuthCredentials, request: Request):
     container = get_container(request)
+    username = payload.username.strip()
+    client_host = request.client.host if request.client else "unknown"
+    throttle_key = (client_host, username.lower())
+    allowed, retry_after = container._login_throttler.check_allowed(throttle_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     with container.db_manager.session() as db:
-        user = container.user_repo.get_by_username(db, payload.username.strip())
-        if not user or not verify_password(payload.password, user.password_hash):
+        user = container.user_repo.get_by_username(db, username)
+        if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+            container._login_throttler.record_failure(throttle_key)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid username or password",
             )
+    container._login_throttler.reset(throttle_key)
     container.audit_service.log(
         actor=user.username,
         action="admin_login",

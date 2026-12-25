@@ -69,11 +69,12 @@ export function useWebSocket(onEvent) {
 
       openedOnceInAttempt = false;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+      const url = `${proto}//${window.location.host}/ws`;
       ws = new WebSocket(url);
 
       ws.onopen = () => {
         openedOnceInAttempt = true;
+        ws.send(JSON.stringify({ type: "auth", token }));
         setConnected(true);
         if (sawDisconnect) {
           sawDisconnect = false;

@@ -135,18 +135,21 @@ test("P4-1: useWebSocket stops reconnecting on 1008 auth rejection and increment
   let scheduledTimers = [];
   let timerSeq = 1;
 
-  class MockWebSocket {
-    constructor(url) {
-      this.url = url;
-      this.readyState = 0;
-      sockets.push(this);
+    class MockWebSocket {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 0;
+        this.sentMessages = [];
+        sockets.push(this);
+      }
+      send(msg) {
+        this.sentMessages.push(msg);
+      }
+      close(code = 1000) {
+        this.readyState = 3;
+        if (this.onclose) this.onclose({ code });
+      }
     }
-    send() {}
-    close(code = 1000) {
-      this.readyState = 3;
-      if (this.onclose) this.onclose({ code });
-    }
-  }
   MockWebSocket.OPEN = 1;
 
   globalThis.WebSocket = MockWebSocket;
@@ -178,17 +181,30 @@ test("P4-1: useWebSocket stops reconnecting on 1008 auth rejection and increment
   const root = createRoot(container);
 
   try {
-    // Part A: expired token rejected with 1008 must NOT schedule reconnect
+    // Part A: clean /ws URL without ?token= and expired token rejected with 1008 must NOT schedule reconnect
     saveAuth("expired-jwt", "admin");
     ReactDOM.flushSync(() => root.render(React.createElement(Probe)));
     assert.equal(sockets.length, 1);
+    assert.ok(!sockets[0].url.includes("?token="), `WebSocket URL must not expose token in query: ${sockets[0].url}`);
+    assert.ok(sockets[0].url.endsWith("/ws"));
+
+    // First-frame auth sent on open, then server closes with 1008 after rejecting token -> must NOT reconnect
+    ReactDOM.flushSync(() => {
+      sockets[0].readyState = 1;
+      sockets[0].onopen();
+    });
+    assert.equal(
+      sockets[0].sentMessages[0],
+      JSON.stringify({ type: "auth", token: "expired-jwt" }),
+      "First frame must send JSON auth payload"
+    );
 
     ReactDOM.flushSync(() => {
       sockets[0].onclose({ code: 1008 });
     });
 
     const activeReconnects = scheduledTimers.filter((t) => !t.cleared);
-    assert.equal(activeReconnects.length, 0, "Auth rejection (1008) must NOT schedule reconnect");
+    assert.equal(activeReconnects.length, 0, "Auth rejection (1008) after first-frame auth must NOT schedule reconnect");
     assert.equal(unauthCount, 1, "Auth rejection (1008) must trigger vtw:unauthorized");
     assert.equal(getStoredToken(), "", "Auth rejection must clear stored token");
 
