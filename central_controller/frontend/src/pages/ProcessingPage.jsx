@@ -119,8 +119,21 @@ function buildScopedDevices(deviceIds, currentDevices = {}, defaultDevices = {})
   return next;
 }
 
-export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnectCount = 0 }) {
-  const [subTab, setSubTab] = useState("setup"); // "setup" | "results"
+export function ProcessingPage({
+  lastProcessingEvent,
+  liveUploadEvent,
+  reconnectCount = 0,
+  navigationIntent = null,
+  onProcessingSnapshotChange = null,
+  onWorkflowDataChanged = null,
+}) {
+  const [subTab, setSubTab] = useState(() => navigationIntent?.subTab || "setup"); // "setup" | "results"
+  const [requestedConfigSection, setRequestedConfigSection] = useState(() =>
+    navigationIntent?.section
+      ? { section: navigationIntent.section, ts: navigationIntent.ts || Date.now() }
+      : null
+  );
+  const lastNavIntentTsRef = useRef(navigationIntent?.ts || 0);
   const [experiments, setExperiments] = useState([]);
   const [pipelines, setPipelines] = useState([]);
   const [configs, setConfigs] = useState([]);
@@ -209,12 +222,31 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
       if (!selectedRunId && runList.length > 0) {
         setSelectedRunId(runList[0].run_id);
       }
+      onWorkflowDataChanged?.({
+        experiments: exps,
+        configs: cfgs,
+        runs: runList,
+        roomProfiles: Array.isArray(profiles) ? profiles : [],
+      });
     } catch (err) {
       showError(err.message);
     } finally {
       setLoadingAll(false);
     }
-  }, [selectedExpId, selectedRunId, showError]);
+  }, [selectedExpId, selectedRunId, showError, onWorkflowDataChanged]);
+
+  useEffect(() => {
+    if (!navigationIntent) return;
+    const ts = navigationIntent.ts || 0;
+    if (ts && ts === lastNavIntentTsRef.current) return;
+    lastNavIntentTsRef.current = ts;
+    if (navigationIntent.subTab === "results" || navigationIntent.subTab === "setup") {
+      setSubTab(navigationIntent.subTab);
+    }
+    if (navigationIntent.section) {
+      setRequestedConfigSection({ section: navigationIntent.section, ts: ts || Date.now() });
+    }
+  }, [navigationIntent]);
 
   useEffect(() => {
     loadBootstrap();
@@ -336,6 +368,65 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
       }),
     [selectedExperiment, selectedFiles, currentConfig, selectedPipeline, detectedDeviceInfo]
   );
+
+  useEffect(() => {
+    if (!onProcessingSnapshotChange || loadingAll) return;
+    const posItem = preflight.items.find((i) => i.id === "devices_positions");
+    const roomDimsValid =
+      selectedPipeline?.defaults?.room_length === undefined
+        ? Number(currentConfig?.room_length ?? 1) > 0 && Number(currentConfig?.room_width ?? 1) > 0
+        : Number(currentConfig?.room_length) > 0 && Number(currentConfig?.room_width) > 0;
+    const hasConfiguredDevices =
+      Object.keys(currentConfig?.devices || {}).length >= 2 ||
+      (Array.isArray(currentConfig?.tx) && Array.isArray(currentConfig?.rx));
+    const defaultsModified =
+      JSON.stringify(currentConfig?.devices || {}) !== JSON.stringify(selectedPipeline?.defaults?.devices || {}) ||
+      Number(currentConfig?.room_length) !== Number(selectedPipeline?.defaults?.room_length) ||
+      Number(currentConfig?.room_width) !== Number(selectedPipeline?.defaults?.room_width);
+    const hasBackingGeometry =
+      detectedDeviceInfo.all.length > 0 ||
+      Boolean(selectedRoomProfileId) ||
+      Boolean(selectedConfigId) ||
+      roomProfiles.length > 0 ||
+      runs.some((r) => r.status === "Completed") ||
+      defaultsModified;
+
+    const geometryValid = Boolean(
+      roomDimsValid && hasConfiguredDevices && hasBackingGeometry && posItem?.status === "ok"
+    );
+
+    onProcessingSnapshotChange({
+      subTab,
+      activeSection: requestedConfigSection?.section || null,
+      hasExperiment: Boolean(selectedExperiment),
+      roomDimsValid,
+      geometryValid,
+      geometryDetail:
+        detectedDeviceInfo.all.length > 0
+          ? `${detectedDeviceInfo.all.length} جهاز مهيأ`
+          : selectedRoomProfileId
+          ? "ملف غرفة مطبق"
+          : "إحداثيات الغرفة مكتملة",
+      geometryMissingDetail:
+        posItem?.status === "warning"
+          ? "أكمل إحداثيات TX/RX"
+          : "حدد أبعاد الغرفة والمواقع",
+    });
+  }, [
+    onProcessingSnapshotChange,
+    loadingAll,
+    preflight,
+    currentConfig,
+    selectedPipeline,
+    detectedDeviceInfo,
+    selectedRoomProfileId,
+    selectedConfigId,
+    roomProfiles.length,
+    runs,
+    selectedExperiment,
+    subTab,
+    requestedConfigSection,
+  ]);
 
   // Sync runDetail when selectedRunId changes
   const fetchRunDetail = useCallback(async (runId) => {
@@ -1157,6 +1248,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               validationResult={validationResult}
               experiment={selectedExperiment}
               selectedFiles={selectedFiles}
+              requestedSection={requestedConfigSection}
               detectedDeviceInfo={detectedDeviceInfo}
               onSyncDevices={handleSyncDevicesFromData}
               groundTruthInfo={groundTruthInfo}

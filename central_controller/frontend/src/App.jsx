@@ -14,6 +14,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { apiRequest, clearAuth, getStoredToken, getStoredUser } from "./api/client";
+import { GuidedJourneyBar } from "./components/GuidedJourneyBar";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { useWebSocket } from "./hooks/useWebSocket";
 import { AuditPage } from "./pages/AuditPage";
@@ -52,9 +53,31 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
   const [liveUploadEvent, setLiveUploadEvent] = useState(null);
   const [lastCommandEvent, setLastCommandEvent] = useState(null);
   const [lastProcessingEvent, setLastProcessingEvent] = useState(null);
+  const [sessionsList, setSessionsList] = useState([]);
+  const [experimentsList, setExperimentsList] = useState([]);
+  const [runsList, setRunsList] = useState([]);
+  const [configsList, setConfigsList] = useState([]);
+  const [roomProfilesList, setRoomProfilesList] = useState([]);
+  const [processingIntent, setProcessingIntent] = useState(null);
+  const [processingSnapshot, setProcessingSnapshot] = useState(null);
 
   const summaryTimerRef = useRef(null);
   const summaryInFlightRef = useRef(false);
+
+  const loadJourneyWorkflow = useCallback(async () => {
+    const [sessRes, expRes, runRes, cfgRes, profRes] = await Promise.allSettled([
+      apiRequest("/api/sessions"),
+      apiRequest("/api/processing/experiments"),
+      apiRequest("/api/processing/runs"),
+      apiRequest("/api/processing/configs"),
+      apiRequest("/api/room-profiles"),
+    ]);
+    if (sessRes.status === "fulfilled" && Array.isArray(sessRes.value)) setSessionsList(sessRes.value);
+    if (expRes.status === "fulfilled" && Array.isArray(expRes.value)) setExperimentsList(expRes.value);
+    if (runRes.status === "fulfilled" && Array.isArray(runRes.value)) setRunsList(runRes.value);
+    if (cfgRes.status === "fulfilled" && Array.isArray(cfgRes.value)) setConfigsList(cfgRes.value);
+    if (profRes.status === "fulfilled" && Array.isArray(profRes.value)) setRoomProfilesList(profRes.value);
+  }, []);
 
   const scheduleSummaryRefresh = useCallback(() => {
     if (summaryTimerRef.current) return;
@@ -63,7 +86,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
       if (summaryInFlightRef.current) return;
       summaryInFlightRef.current = true;
       try {
-        const sum = await apiRequest("/api/dashboard/summary");
+        const [sum] = await Promise.all([apiRequest("/api/dashboard/summary"), loadJourneyWorkflow()]);
         setSummary(sum);
       } catch {
         // 401 handled globally
@@ -71,7 +94,7 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
         summaryInFlightRef.current = false;
       }
     }, 1200);
-  }, []);
+  }, [loadJourneyWorkflow]);
 
   useEffect(() => {
     return () => {
@@ -84,11 +107,14 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
   const loadAll = useCallback(async ({ manual = false } = {}) => {
     if (manual) setRefreshing(true);
     try {
-      const [sum, devs, scs, st] = await Promise.all([
-        apiRequest("/api/dashboard/summary"),
-        apiRequest("/api/devices"),
-        apiRequest("/api/schemas"),
-        apiRequest("/api/storage/config"),
+      const [[sum, devs, scs, st]] = await Promise.all([
+        Promise.all([
+          apiRequest("/api/dashboard/summary"),
+          apiRequest("/api/devices"),
+          apiRequest("/api/schemas"),
+          apiRequest("/api/storage/config"),
+        ]),
+        loadJourneyWorkflow(),
       ]);
       setSummary(sum);
       setDevices(devs);
@@ -103,6 +129,28 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
       setLoadingInitial(false);
       if (manual) setRefreshing(false);
     }
+  }, [loadJourneyWorkflow]);
+
+  const handleWorkflowDataChanged = useCallback((data) => {
+    if (!data) return;
+    if (Array.isArray(data.experiments)) setExperimentsList(data.experiments);
+    if (Array.isArray(data.configs)) setConfigsList(data.configs);
+    if (Array.isArray(data.runs)) setRunsList(data.runs);
+    if (Array.isArray(data.roomProfiles)) setRoomProfilesList(data.roomProfiles);
+  }, []);
+
+  const handleJourneyNavigate = useCallback((target) => {
+    if (!target?.page) return;
+    if (target.page === "processing") {
+      setProcessingIntent({
+        subTab: target.subTab || "setup",
+        section: target.section || null,
+        ts: Date.now(),
+      });
+    } else {
+      setProcessingIntent(null);
+    }
+    setPage(target.page);
   }, []);
 
   useEffect(() => {
@@ -155,6 +203,9 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
         msg.event === "processing_stage_updated"
       ) {
         setLastProcessingEvent({ _event: msg.event, ...msg.data, _ts: Date.now() });
+        if (msg.event === "processing_run_updated") {
+          scheduleSummaryRefresh();
+        }
       }
     },
     [scheduleSummaryRefresh]
@@ -209,7 +260,10 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 key={item.id}
                 type="button"
                 className={`nav-item ${page === item.id ? "active" : ""}`}
-                onClick={() => setPage(item.id)}
+                onClick={() => {
+                  setProcessingIntent(null);
+                  setPage(item.id);
+                }}
                 aria-current={page === item.id ? "page" : undefined}
               >
                 <span className="nav-item-label">
@@ -287,6 +341,22 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
         </header>
 
         <main className="page-content">
+          <GuidedJourneyBar
+            currentPage={page}
+            navigationContext={{
+              subTab: page === "processing" ? processingSnapshot?.subTab || processingIntent?.subTab : null,
+              section: page === "processing" ? processingIntent?.section : null,
+            }}
+            devices={devices}
+            summary={summary}
+            sessions={sessionsList}
+            experiments={experimentsList}
+            runs={runsList}
+            configs={configsList}
+            roomProfiles={roomProfilesList}
+            processingSnapshot={processingSnapshot}
+            onNavigateTarget={handleJourneyNavigate}
+          />
           <PageErrorBoundary resetKey={page}>
             {page === "dashboard" && (
               <DashboardPage
@@ -337,6 +407,9 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 lastProcessingEvent={lastProcessingEvent}
                 liveUploadEvent={liveUploadEvent}
                 reconnectCount={reconnectCount}
+                navigationIntent={processingIntent}
+                onProcessingSnapshotChange={setProcessingSnapshot}
+                onWorkflowDataChanged={handleWorkflowDataChanged}
               />
             )}
             {page === "schemas" && <SchemaDesignerPage schemas={schemas} onRefresh={loadAll} />}
