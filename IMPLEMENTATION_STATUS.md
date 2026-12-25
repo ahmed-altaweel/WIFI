@@ -214,3 +214,46 @@ Executed strictly under `central_controller/frontend/` (plus `IMPLEMENTATION_STA
    - Result: **Exited 0 in 3.82s** (`1621 modules transformed`, `dist/assets/index-CkkGApgC.css 27.17 kB`, `dist/assets/index-BTsBMQgR.js 442.31 kB`, plus 12 `.woff2` local font assets in `dist/assets/` and 0 external CDN URLs).
 3. **Headless browser audit (Edge Chromium via Playwright against built `dist/` with mocked `/api/*`):**
    - Verified `EXTERNAL_REQUESTS: []`, `LOADED_FONT_FAMILIES: ['IBM Plex Sans Arabic', 'JetBrains Mono']`, `OVERFLOW_REPORT: []` across `375x812`, `768x1024`, and `1280x800` viewports in both `light` and `dark` themes, opaque sticky `th` (`zIndex: 2`), `MODAL_KEYBOARD: {'opened': True, 'tab_trapped': True, 'closed_by_escape': True}`, `PAGE_ERRORS: []`, `CONSOLE_ERRORS: []`, and WCAG AA contrast ratios (`>= 5.02:1` across tested surfaces, buttons, muted text, and badges in both themes).
+
+---
+
+## Stage 4A: Analytical Features — Room Profiles, Post-Recording Quality Check & Live Ground Truth Click-to-Map Logger (Completed)
+
+Protected-file & dependency audit (`git diff --name-only 1fef58a..HEAD`):
+- **ZERO protected files modified:** No edits to `processing/pipeline_a/`, `processing/pipeline_b/`, `processing/shared/` (`data_loader.py`, `discovery.py`, `persistence.py`, `schemas.py`), or `receiver_agent/`.
+- **Protected symbols verified untouched:** `get_heatmap_frame`, `start_run`, `retry_run` in `central_controller/backend/app/services/processing_manager.py`; `canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices` in `central_controller/frontend/src/pages/ProcessingPage.jsx`; and `autoFillFromExperiment` in `central_controller/frontend/src/components/processing/ConfigConfigurator.jsx` remain completely unaltered.
+- **Zero dependency lockfile drift:** No new third-party Python or npm packages added (`requirements.lock` and `package.json` unchanged).
+- **Local DB backup:** Created clean SQLite online backup `central_controller/data/controller.db.bak-stage4a` (`PRAGMA integrity_check == ok`) before adding the standalone `room_profiles` table via `Base.metadata.create_all`.
+
+### Completed Tasks & Atomic Commits
+
+| Feature | Commit | Summary |
+|---|---|---|
+| **Reusable Room Profiles (`ملفات تعريف الغرف`)** | `0c47564` | Added standalone `RoomProfileORM` (`room_profiles` table via `create_all`), `RoomProfileRepository`, `RoomProfileManager`, Pydantic validation (`math.isfinite`, inclusive wall bounds `0 <= x <= room_length` and `0 <= y <= room_width`, optional validated presets), CRUD + duplicate `/api/room-profiles` endpoints with audit logging, and Room Profile UI inside both the Processing Config header and Room Geometry Editor (`ConfigConfigurator.jsx`, `ProcessingPage.jsx`, `tests/test_stage4a_room_profiles.py`, `frontend/tests/stage4a_room_profiles.test.mjs`). |
+| **Post-Recording Quality Check (`فحص جودة بعد التسجيل`)** | `2aeb6b6` | Added standalone read-only `QualityCheckerService` (`central_controller/backend/app/services/quality_checker.py`) executing off the asyncio event loop (`asyncio.to_thread`) with `usecols` + vectorized pandas/numpy metrics (missing rate, consecutive stuck/repeated RSSI, weak/unstable links, Pipeline B `min_valid_links=18` readiness, Pipeline A vs B distinction), `GET /api/sessions/{session_id}/quality-check` and `GET /api/processing/experiments/{experiment_id}/quality-check`, and `QualityReportPanel.jsx` on `SessionsPage.jsx` and `ProcessingPage.jsx` (`tests/test_stage4a_quality_checker.py`, `frontend/tests/stage4a_quality_checker.test.mjs`). |
+| **Live Ground Truth Click-to-Map Logger (`تسجيل الحقيقة المرجعية`)** | `7d6a90b` | Extended `HeatmapCanvas.jsx` with CSS-scaled/DPR-safe `clientPointToRoomCoords` and GT trajectory rendering, added `LiveGroundTruthLogger.jsx` on `SessionsPage.jsx` with `/api/time` UTC clock sync (`P2-4` compatible), person selector, undo/delete/clear, `ground_truth_service.py` dual-pipeline CSV export (`both`: `time,person,x,y,Start,ID,X,Y` with zero NaNs, last-wins `(Start, ID)` deduplication, and monotonic `time` per `person`, plus `pipeline_a` and `pipeline_b`), `POST /api/sessions/{session_id}/ground-truth`, `GET /api/processing/truth-files`, saved GT selection in `ProcessingPage.jsx`/`ConfigConfigurator.jsx`, and `P1-6` path-traversal + existence hardening in `ProcessingManager.save_ground_truth` (`tests/test_stage4a_ground_truth.py`, `frontend/tests/stage4a_ground_truth.test.mjs`). |
+
+### Verification Commands & Results
+
+1. **Targeted Stage 4A backend pytest suites:**
+   - `.\.venv\Scripts\python.exe -m pytest central_controller/backend/tests/test_stage4a_room_profiles.py -v` → **3 passed in 10.28s**
+   - `.\.venv\Scripts\python.exe -m pytest central_controller/backend/tests/test_stage4a_quality_checker.py -v` → **2 passed in 8.30s**
+   - `.\.venv\Scripts\python.exe -m pytest central_controller/backend/tests/test_stage4a_ground_truth.py -v` → **2 passed in 11.53s**
+2. **Frontend unit & component tests (Node 22 + React 18):**
+   - Command: `node --test central_controller/frontend/tests/*.test.mjs`
+   - Result: **29 passed, 0 failed in 2.23s** (25 existing tests + 4 new Stage 4A tests).
+3. **Production frontend build:**
+   - Command: `npm.cmd --prefix central_controller/frontend run build`
+   - Result: **Exited 0 in 3.72s** (`1623 modules transformed`, `dist/assets/index-CkkGApgC.css 27.17 kB`, `dist/assets/index-B3vb0CJF.js 476.78 kB`).
+4. **Stage 4A protected-file audit:**
+   - Command: `git diff --name-only 1fef58a..HEAD`
+   - Result: **23 modified/added files**, **0 protected files** or protected symbols modified.
+5. **Full Python regression & golden baseline suite (post all Stage 4A commits):**
+   - Command: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests integration_tests central_controller/backend/tests -v`
+   - Result: **89 passed, 1 warning in 313.67s (0:05:13)** (`36` receiver agent + `21` integration + `10` golden baselines + `15` Batch 1 backend + `7` Stage 4A backend; 1 pre-existing Starlette `TestClient` `httpx` deprecation warning).
+
+### Golden Regression Check Status
+- **Exact match confirmed:** All 10 tests in `central_controller/backend/tests/golden/test_golden_baselines.py` passed after all Stage 4A commits.
+
+### Notes for Next Stage
+- Stage 4A implemented `P1-6` path-traversal & experiment/session existence validation on `ProcessingManager.save_ground_truth` and `GET /api/processing/truth-files` (while keeping protected `start_run`, `retry_run`, and `get_heatmap_frame` untouched). Remaining `P1-6` checks on `resolve_media_path` / `start_run` remain in the Phase 1 backlog alongside `P1-7`, `P1-8`, `P1-10`, `P2-3`, `P2-6`, `P2-7`, `P3-2`, `P3-3`, Phase 5, `P6-1`, and Phase 7.
