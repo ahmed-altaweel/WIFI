@@ -111,6 +111,7 @@ export function installDomShim() {
           fillRect() {},
           strokeRect() {},
           beginPath() {},
+          closePath() {},
           moveTo() {},
           lineTo() {},
           arc() {},

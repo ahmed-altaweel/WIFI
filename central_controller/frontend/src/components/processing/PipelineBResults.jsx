@@ -1,18 +1,448 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Columns, Pause, Play, RotateCcw } from "lucide-react";
 import { apiRequest } from "../../api/client";
+import { AlertBanner } from "../AlertBanner";
+import { LoadingState } from "../LoadingState";
 import { AuthorizedMedia } from "./AuthorizedMedia";
 import { DataTable } from "./DataTable";
 import { HeatmapCanvas } from "./HeatmapCanvas";
 import { LineChartSvg, MatrixHeatmapSvg } from "./LineChartSvg";
 import { SonarCanvas } from "./SonarCanvas";
 
-function LocalizationViewer({ runId, d }) {
+function extractHighlightLinks(winSources, linkNames = []) {
+  const out = [];
+  for (const s of winSources) {
+    const ids = Array.isArray(s.Links) ? s.Links : [];
+    for (const id of ids) {
+      const nm = linkNames[id];
+      if (!nm) continue;
+      const [rx, tx] = nm.split("-");
+      out.push({ rx, tx });
+    }
+  }
+  return out;
+}
+
+function SideBySideMethodCard({
+  label,
+  methodData,
+  activeIdx,
+  countsRows,
+  sourcesRows,
+  heatmap,
+  loading,
+  frameError,
+  stageError,
+}) {
+  const row = activeIdx < countsRows.length ? countsRows[activeIdx] : null;
+  const outOfBounds = countsRows.length > 0 && activeIdx >= countsRows.length;
+
+  const winSources = useMemo(() => {
+    if (!row) return [];
+    return sourcesRows.filter((s) => s.Start === row.Start);
+  }, [sourcesRows, row]);
+
+  const highlightLinks = useMemo(
+    () => extractHighlightLinks(winSources, methodData?.link_names || []),
+    [winSources, methodData?.link_names]
+  );
+
+  return (
+    <div className="section-block" style={{ minWidth: 0 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <h4 className="section-title">{label}</h4>
+          {methodData && (
+            <span className="badge badge-neutral mono" dir="ltr">
+              thr={Number(methodData.threshold || 0).toFixed(4)}
+            </span>
+          )}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {row && (
+            <span className="badge badge-info mono" dir="ltr">
+              مصادر: {row.Sources ?? 0}
+            </span>
+          )}
+          {heatmap?.max_val !== undefined && heatmap?.max_val !== null && (
+            <span className="badge badge-neutral mono" dir="ltr">
+              max={Number(heatmap.max_val).toFixed(3)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {stageError ? (
+        <AlertBanner type="warning">{stageError}</AlertBanner>
+      ) : !methodData ? (
+        <LoadingState compact label={`جاري تحميل بيانات ${label}...`} />
+      ) : outOfBounds ? (
+        <AlertBanner type="warning">
+          النافذة #{activeIdx + 1} غير متاحة لطريقة {label} (إجمالي النوافذ: {countsRows.length}).
+        </AlertBanner>
+      ) : (
+        <>
+          {frameError && <AlertBanner type="warning">{frameError}</AlertBanner>}
+          {loading && !heatmap && <LoadingState compact label="جاري تحميل الإطار..." />}
+          <HeatmapCanvas
+            roomLength={methodData.room?.length}
+            roomWidth={methodData.room?.width}
+            cellSize={methodData.room?.cell_size || 1}
+            devices={methodData.room?.devices || {}}
+            heatmap={heatmap?.values}
+            vmax={heatmap?.max_val}
+            showColorScale={true}
+            colorScaleLabel={`مقياس ${label}`}
+            sources={winSources}
+            highlightLinks={highlightLinks}
+            title={`${label} — ${String(row?.Start || "").slice(0, 19)}`}
+            height={360}
+          />
+          {winSources.length > 0 ? (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {winSources.map((s, idx) => (
+                <span key={idx} className="badge badge-neutral mono" dir="ltr">
+                  S{s.Rank ?? idx + 1}: ({Number(s.X).toFixed(2)}, {Number(s.Y).toFixed(2)}) · {Number(s.Score).toFixed(3)}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="field-hint">لا توجد مصادر مكتشفة في هذه النافذة لطريقة {label}.</div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SideBySideComparisonViewer({ runId, initialMethodData = null }) {
+  const [origStage, setOrigStage] = useState(() =>
+    initialMethodData?.method === "Original" ? { status: "Completed", data: initialMethodData } : null
+  );
+  const [imprStage, setImprStage] = useState(() =>
+    initialMethodData?.method === "Improved" ? { status: "Completed", data: initialMethodData } : null
+  );
+  const [origStageError, setOrigStageError] = useState("");
+  const [imprStageError, setImprStageError] = useState("");
+
+  const [winIdx, setWinIdx] = useState(0);
+  const [onlyWithSources, setOnlyWithSources] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [playDelayMs, setPlayDelayMs] = useState(500);
+
+  const [origHeatmap, setOrigHeatmap] = useState(null);
+  const [imprHeatmap, setImprHeatmap] = useState(null);
+  const [origFrameError, setOrigFrameError] = useState("");
+  const [imprFrameError, setImprFrameError] = useState("");
+  const [loadingPair, setLoadingPair] = useState(false);
+  const fetchSeqRef = useRef(0);
+
+  useEffect(() => {
+    setWinIdx(0);
+    setPlaying(false);
+    setOrigHeatmap(null);
+    setImprHeatmap(null);
+    setOrigFrameError("");
+    setImprFrameError("");
+  }, [runId]);
+
+  useEffect(() => {
+    if (!runId) return;
+    const controller = new AbortController();
+    setOrigStageError("");
+    setImprStageError("");
+
+    const needOrig = initialMethodData?.method !== "Original";
+    const needImpr = initialMethodData?.method !== "Improved";
+
+    if (!needOrig) setOrigStage({ status: "Completed", data: initialMethodData });
+    if (!needImpr) setImprStage({ status: "Completed", data: initialMethodData });
+
+    const tasks = [];
+    if (needOrig) {
+      tasks.push(
+        apiRequest(`/api/processing/runs/${encodeURIComponent(runId)}/stages/original_localization`, {
+          signal: controller.signal,
+        })
+          .then((res) => {
+            if (!controller.signal.aborted) {
+              if (res?.status && res.status !== "Completed") {
+                setOrigStageError(res.reason || "لم تكتمل مرحلة التوطين الأصلي.");
+                setOrigStage(null);
+              } else {
+                setOrigStage(res);
+              }
+            }
+          })
+          .catch((err) => {
+            if (!controller.signal.aborted && err?.name !== "AbortError") {
+              setOrigStageError(err?.message || "تعذّر تحميل نتائج Original.");
+            }
+          })
+      );
+    }
+    if (needImpr) {
+      tasks.push(
+        apiRequest(`/api/processing/runs/${encodeURIComponent(runId)}/stages/improved_localization`, {
+          signal: controller.signal,
+        })
+          .then((res) => {
+            if (!controller.signal.aborted) {
+              if (res?.status && res.status !== "Completed") {
+                setImprStageError(res.reason || "لم تكتمل مرحلة التوطين المقترح.");
+                setImprStage(null);
+              } else {
+                setImprStage(res);
+              }
+            }
+          })
+          .catch((err) => {
+            if (!controller.signal.aborted && err?.name !== "AbortError") {
+              setImprStageError(err?.message || "تعذّر تحميل نتائج Improved.");
+            }
+          })
+      );
+    }
+
+    Promise.allSettled(tasks);
+    return () => controller.abort();
+  }, [runId, initialMethodData]);
+
+  const origData = origStage?.data || null;
+  const imprData = imprStage?.data || null;
+  const origCounts = origData?.counts?.rows || [];
+  const imprCounts = imprData?.counts?.rows || [];
+  const maxLen = Math.max(origCounts.length, imprCounts.length);
+
+  const visibleIndices = useMemo(() => {
+    const out = [];
+    for (let i = 0; i < maxLen; i++) {
+      if (!onlyWithSources) {
+        out.push(i);
+      } else if ((origCounts[i]?.Sources || 0) > 0 || (imprCounts[i]?.Sources || 0) > 0) {
+        out.push(i);
+      }
+    }
+    return out;
+  }, [maxLen, onlyWithSources, origCounts, imprCounts]);
+
+  const activeIdx = visibleIndices.includes(winIdx) ? winIdx : (visibleIndices[0] ?? 0);
+  const primaryRow = origCounts[activeIdx] || imprCounts[activeIdx] || null;
+
+  useEffect(() => {
+    if (!runId || maxLen === 0) return;
+    const hasOrig = activeIdx < origCounts.length;
+    const hasImpr = activeIdx < imprCounts.length;
+    if (!hasOrig && !hasImpr) return;
+
+    const reqSeq = ++fetchSeqRef.current;
+    const controller = new AbortController();
+    setLoadingPair(true);
+    setOrigFrameError("");
+    setImprFrameError("");
+    if (!hasOrig) setOrigHeatmap(null);
+    if (!hasImpr) setImprHeatmap(null);
+
+    const fetchSide = async (method, enabled, setMap, setErr) => {
+      if (!enabled) return;
+      try {
+        const res = await apiRequest(
+          `/api/processing/runs/${encodeURIComponent(runId)}/heatmap?method=${encodeURIComponent(method)}&frame_index=${activeIdx}`,
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted || fetchSeqRef.current !== reqSeq) return;
+        setMap(res);
+      } catch (err) {
+        if (controller.signal.aborted || err?.name === "AbortError" || fetchSeqRef.current !== reqSeq) return;
+        setMap(null);
+        setErr(err?.message || `تعذّر تحميل خريطة ${method} لهذه النافذة.`);
+      }
+    };
+
+    Promise.allSettled([
+      fetchSide("Original", hasOrig, setOrigHeatmap, setOrigFrameError),
+      fetchSide("Improved", hasImpr, setImprHeatmap, setImprFrameError),
+    ]).finally(() => {
+      if (!controller.signal.aborted && fetchSeqRef.current === reqSeq) {
+        setLoadingPair(false);
+      }
+    });
+
+    return () => controller.abort();
+  }, [runId, activeIdx, maxLen, origCounts.length, imprCounts.length]);
+
+  useEffect(() => {
+    if (!playing || loadingPair || visibleIndices.length <= 1) return;
+    const timer = setTimeout(() => {
+      setWinIdx((cur) => {
+        const pos = visibleIndices.indexOf(cur);
+        if (pos < 0 || pos >= visibleIndices.length - 1) return visibleIndices[0];
+        return visibleIndices[pos + 1];
+      });
+    }, playDelayMs);
+    return () => clearTimeout(timer);
+  }, [playing, loadingPair, visibleIndices, playDelayMs]);
+
+  return (
+    <div className="section-block" style={{ gap: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div>
+          <h3 className="section-title">
+            <Columns size={15} /> المقارنة المتزامنة: Original مقابل Improved
+          </h3>
+          <div className="field-hint">
+            مزامنة موحدة للنوافذ الزمنية عبر الخريطتين دون إعادة حساب أي قيم عددية
+          </div>
+        </div>
+        {maxLen > 0 && (
+          <span className="mono field-hint" dir="ltr">
+            نافذة {activeIdx + 1}/{maxLen}
+            {primaryRow?.Period ? ` · ${primaryRow.Period}` : ""}
+            {primaryRow?.Start ? ` · ${String(primaryRow.Start).slice(0, 19)}` : ""}
+          </span>
+        )}
+      </div>
+
+      {maxLen > 0 && (
+        <>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={visibleIndices.length <= 1}
+                onClick={() => setPlaying((p) => !p)}
+              >
+                {playing ? <Pause size={13} /> : <Play size={13} />}
+                {playing ? "إيقاف التشغيل" : "تشغيل متزامن"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                title="العودة للنافذة الأولى"
+                aria-label="العودة للنافذة الأولى"
+                disabled={visibleIndices.length === 0}
+                onClick={() => {
+                  setPlaying(false);
+                  setWinIdx(visibleIndices[0] ?? 0);
+                }}
+              >
+                <RotateCcw size={13} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!visibleIndices.length || visibleIndices.indexOf(activeIdx) <= 0}
+                onClick={() => {
+                  setPlaying(false);
+                  const pos = visibleIndices.indexOf(activeIdx);
+                  if (pos > 0) setWinIdx(visibleIndices[pos - 1]);
+                }}
+              >
+                <ChevronRight size={13} /> السابقة
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!visibleIndices.length || visibleIndices.indexOf(activeIdx) >= visibleIndices.length - 1}
+                onClick={() => {
+                  setPlaying(false);
+                  const pos = visibleIndices.indexOf(activeIdx);
+                  if (pos >= 0 && pos < visibleIndices.length - 1) setWinIdx(visibleIndices[pos + 1]);
+                }}
+              >
+                التالية <ChevronLeft size={13} />
+              </button>
+            </div>
+
+            <div className="row-actions">
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={onlyWithSources}
+                  onChange={(e) => {
+                    setPlaying(false);
+                    setOnlyWithSources(e.target.checked);
+                  }}
+                />
+                <span>نوافذ بها مصادر فقط</span>
+              </label>
+              <select
+                className="select"
+                style={{ width: "auto", padding: "4px 8px", fontSize: 12 }}
+                aria-label="سرعة التشغيل المتزامن"
+                value={playDelayMs}
+                onChange={(e) => setPlayDelayMs(Number(e.target.value))}
+              >
+                <option value={900}>سرعة بطيئة</option>
+                <option value={500}>سرعة متوسطة</option>
+                <option value={280}>سرعة عالية</option>
+              </select>
+            </div>
+          </div>
+
+          {maxLen > 1 && (
+            <input
+              type="range"
+              aria-label="مؤشر النافذة الزمنية المتزامن"
+              min={0}
+              max={maxLen - 1}
+              value={activeIdx}
+              onChange={(e) => {
+                setPlaying(false);
+                setWinIdx(Number(e.target.value));
+              }}
+            />
+          )}
+        </>
+      )}
+
+      <div className="grid-2" style={{ alignItems: "start" }}>
+        <SideBySideMethodCard
+          label="Original Localization"
+          methodData={origData}
+          activeIdx={activeIdx}
+          countsRows={origCounts}
+          sourcesRows={origData?.sources?.rows || []}
+          heatmap={origHeatmap}
+          loading={loadingPair}
+          frameError={origFrameError}
+          stageError={origStageError}
+        />
+        <SideBySideMethodCard
+          label="Improved Localization"
+          methodData={imprData}
+          activeIdx={activeIdx}
+          countsRows={imprCounts}
+          sourcesRows={imprData?.sources?.rows || []}
+          heatmap={imprHeatmap}
+          loading={loadingPair}
+          frameError={imprFrameError}
+          stageError={imprStageError}
+        />
+      </div>
+    </div>
+  );
+}
+
+function LocalizationViewer({ runId, run, d }) {
   const countsRows = d.counts?.rows || [];
   const sourcesRows = d.sources?.rows || [];
   const [winIdx, setWinIdx] = useState(0);
   const [heatmap, setHeatmap] = useState(null);
   const [onlyWithSources, setOnlyWithSources] = useState(false);
+  const [viewMode, setViewMode] = useState("single");
+
+  const canCompare = useMemo(() => {
+    const stages = run?.stages || [];
+    const origOk = stages.some((s) => s.stage_id === "original_localization" && s.status === "Completed");
+    const imprOk = stages.some((s) => s.stage_id === "improved_localization" && s.status === "Completed");
+    return origOk && imprOk;
+  }, [run?.stages]);
+
+  useEffect(() => {
+    setViewMode("single");
+  }, [runId, d.method]);
 
   const visibleIndices = useMemo(() => {
     if (!onlyWithSources) return countsRows.map((_, i) => i);
@@ -23,138 +453,157 @@ function LocalizationViewer({ runId, d }) {
   const activeRow = countsRows[activeIdx];
 
   useEffect(() => {
-    if (!runId || !countsRows.length) return;
-    let cancelled = false;
+    if (!runId || !countsRows.length || viewMode !== "single") return;
+    const controller = new AbortController();
     apiRequest(
-      `/api/processing/runs/${encodeURIComponent(runId)}/heatmap?method=${encodeURIComponent(d.method || "Original")}&frame_index=${activeIdx}`
+      `/api/processing/runs/${encodeURIComponent(runId)}/heatmap?method=${encodeURIComponent(d.method || "Original")}&frame_index=${activeIdx}`,
+      { signal: controller.signal }
     )
       .then((res) => {
-        if (!cancelled) setHeatmap(res);
+        if (!controller.signal.aborted) setHeatmap(res);
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [runId, d.method, activeIdx, countsRows.length]);
+    return () => controller.abort();
+  }, [runId, d.method, activeIdx, countsRows.length, viewMode]);
 
   const winSources = useMemo(() => {
     if (!activeRow) return [];
     return sourcesRows.filter((s) => s.Start === activeRow.Start);
   }, [sourcesRows, activeRow]);
 
-  const highlightLinks = useMemo(() => {
-    const out = [];
-    const linkNames = d.link_names || [];
-    for (const s of winSources) {
-      const ids = Array.isArray(s.Links) ? s.Links : [];
-      for (const id of ids) {
-        const nm = linkNames[id];
-        if (!nm) continue;
-        const [rx, tx] = nm.split("-");
-        out.push({ rx, tx });
-      }
-    }
-    return out;
-  }, [winSources, d.link_names]);
+  const highlightLinks = useMemo(
+    () => extractHighlightLinks(winSources, d.link_names || []),
+    [winSources, d.link_names]
+  );
 
   const m = d.metrics || {};
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div className="kv-grid">
-        <div className="kv-item"><span className="kv-label">عتبة المصدر المعايرة</span><span className="kv-value mono">{Number(d.threshold || 0).toFixed(4)}</span></div>
-        <div className="kv-item"><span className="kv-label">مصادر PERSON</span><span className="kv-value mono">{m["Number of Sources"] ?? 0}</span></div>
-        <div className="kv-item"><span className="kv-label">إنذارات EMPTY الكاذبة</span><span className="kv-value mono">{m["False Positives"] ?? 0}</span></div>
-        <div className="kv-item"><span className="kv-label">معدل كشف PERSON</span><span className="kv-value mono">{m["Person Detection Rate"] !== null && m["Person Detection Rate"] !== undefined ? `${(m["Person Detection Rate"] * 100).toFixed(1)}%` : "—"}</span></div>
-        <div className="kv-item"><span className="kv-label">نوافذ متعددة القمم</span><span className="kv-value mono">{m["Multi-peak windows"] ?? 0}</span></div>
-        <div className="kv-item"><span className="kv-label">زمن الحساب</span><span className="kv-value mono">{Number(d.runtime_s || 0).toFixed(3)} s</span></div>
-      </div>
-
-      {countsRows.length > 0 && (
-        <div className="section-block">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!visibleIndices.length}
-                onClick={() => {
-                  const pos = visibleIndices.indexOf(activeIdx);
-                  if (pos > 0) setWinIdx(visibleIndices[pos - 1]);
-                }}
-              >
-                <ChevronRight size={13} /> النافذة السابقة
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!visibleIndices.length}
-                onClick={() => {
-                  const pos = visibleIndices.indexOf(activeIdx);
-                  if (pos >= 0 && pos < visibleIndices.length - 1) setWinIdx(visibleIndices[pos + 1]);
-                }}
-              >
-                النافذة التالية <ChevronLeft size={13} />
-              </button>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
-                <input type="checkbox" checked={onlyWithSources} onChange={(e) => setOnlyWithSources(e.target.checked)} />
-                <span>نوافذ بها مصادر فقط</span>
-              </label>
-            </div>
-            <span className="mono field-hint">
-              نافذة {activeIdx + 1}/{countsRows.length} · {activeRow?.Period} · {String(activeRow?.Start || "").slice(0, 19)} · مصادر: {activeRow?.Sources ?? 0}
-            </span>
-          </div>
-          {countsRows.length > 1 && (
-            <input
-              type="range"
-              min={0}
-              max={countsRows.length - 1}
-              value={activeIdx}
-              onChange={(e) => setWinIdx(Number(e.target.value))}
-            />
-          )}
-          <div className="grid-2" style={{ alignItems: "start" }}>
-            <HeatmapCanvas
-              roomLength={d.room?.length}
-              roomWidth={d.room?.width}
-              cellSize={d.room?.cell_size || 1}
-              devices={d.room?.devices || {}}
-              heatmap={heatmap?.values}
-              sources={winSources}
-              highlightLinks={highlightLinks}
-              title={`خريطة ${d.method} — ${String(activeRow?.Start || "").slice(0, 19)}`}
-              height={400}
-            />
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <LineChartSvg
-                title="عدد المصادر المكتشفة في كل نافذة"
-                xLabels={countsRows.map((r) => String(r.Start || "").slice(11, 19))}
-                series={[
-                  { name: "Sources", data: countsRows.map((r) => r.Sources), color: "#2563eb" },
-                  { name: "Peak Score", data: countsRows.map((r) => r.Peak), color: "#dc2626" },
-                ]}
-                thresholdLines={[{ value: d.threshold, label: "Threshold", color: "#f59e0b" }]}
-                height={200}
-              />
-              <DataTable
-                data={{
-                  columns: ["Rank", "X", "Y", "Score", "Support", "Independent", "Prominence", "LinkNames"],
-                  rows: winSources,
-                  total_rows: winSources.length,
-                }}
-                title="المصادر في هذه النافذة والروابط الداعمة"
-                searchable={false}
-                pageSize={8}
-              />
-            </div>
-          </div>
+      {canCompare && (
+        <div className="pill-tabs">
+          <button
+            type="button"
+            className={`pill-tab ${viewMode === "single" ? "active" : ""}`}
+            aria-pressed={viewMode === "single"}
+            onClick={() => setViewMode("single")}
+          >
+            العرض الفردي ({d.method})
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${viewMode === "compare" ? "active" : ""}`}
+            aria-pressed={viewMode === "compare"}
+            onClick={() => setViewMode("compare")}
+          >
+            <Columns size={13} /> مقارنة متزامنة (Original ↔ Improved)
+          </button>
         </div>
       )}
 
-      <DataTable data={d.sources} title={`جدول مصادر ${d.method} الكامل`} pageSize={12} />
-      {d.reliability_summary && <DataTable data={d.reliability_summary} title="ملخص ثقة الروابط (Reliability)" pageSize={12} />}
-      {d.audit_by_period && <DataTable data={d.audit_by_period} title="تدقيق أسباب رفض القمم (Improved Peak Audit)" pageSize={10} />}
+      {viewMode === "compare" && canCompare ? (
+        <SideBySideComparisonViewer runId={runId} initialMethodData={d} />
+      ) : (
+        <>
+          <div className="kv-grid">
+            <div className="kv-item"><span className="kv-label">عتبة المصدر المعايرة</span><span className="kv-value mono" dir="ltr">{Number(d.threshold || 0).toFixed(4)}</span></div>
+            <div className="kv-item"><span className="kv-label">مصادر PERSON</span><span className="kv-value mono" dir="ltr">{m["Number of Sources"] ?? 0}</span></div>
+            <div className="kv-item"><span className="kv-label">إنذارات EMPTY الكاذبة</span><span className="kv-value mono" dir="ltr">{m["False Positives"] ?? 0}</span></div>
+            <div className="kv-item"><span className="kv-label">معدل كشف PERSON</span><span className="kv-value mono" dir="ltr">{m["Person Detection Rate"] !== null && m["Person Detection Rate"] !== undefined ? `${(m["Person Detection Rate"] * 100).toFixed(1)}%` : "—"}</span></div>
+            <div className="kv-item"><span className="kv-label">نوافذ متعددة القمم</span><span className="kv-value mono" dir="ltr">{m["Multi-peak windows"] ?? 0}</span></div>
+            <div className="kv-item"><span className="kv-label">زمن الحساب</span><span className="kv-value mono" dir="ltr">{Number(d.runtime_s || 0).toFixed(3)} s</span></div>
+          </div>
+
+          {countsRows.length > 0 && (
+            <div className="section-block">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!visibleIndices.length}
+                    onClick={() => {
+                      const pos = visibleIndices.indexOf(activeIdx);
+                      if (pos > 0) setWinIdx(visibleIndices[pos - 1]);
+                    }}
+                  >
+                    <ChevronRight size={13} /> النافذة السابقة
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!visibleIndices.length}
+                    onClick={() => {
+                      const pos = visibleIndices.indexOf(activeIdx);
+                      if (pos >= 0 && pos < visibleIndices.length - 1) setWinIdx(visibleIndices[pos + 1]);
+                    }}
+                  >
+                    النافذة التالية <ChevronLeft size={13} />
+                  </button>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
+                    <input type="checkbox" checked={onlyWithSources} onChange={(e) => setOnlyWithSources(e.target.checked)} />
+                    <span>نوافذ بها مصادر فقط</span>
+                  </label>
+                </div>
+                <span className="mono field-hint" dir="ltr">
+                  نافذة {activeIdx + 1}/{countsRows.length} · {activeRow?.Period} · {String(activeRow?.Start || "").slice(0, 19)} · مصادر: {activeRow?.Sources ?? 0}
+                </span>
+              </div>
+              {countsRows.length > 1 && (
+                <input
+                  type="range"
+                  min={0}
+                  max={countsRows.length - 1}
+                  value={activeIdx}
+                  onChange={(e) => setWinIdx(Number(e.target.value))}
+                />
+              )}
+              <div className="grid-2" style={{ alignItems: "start" }}>
+                <HeatmapCanvas
+                  roomLength={d.room?.length}
+                  roomWidth={d.room?.width}
+                  cellSize={d.room?.cell_size || 1}
+                  devices={d.room?.devices || {}}
+                  heatmap={heatmap?.values}
+                  vmax={heatmap?.max_val}
+                  showColorScale={true}
+                  colorScaleLabel={`مقياس ${d.method}`}
+                  sources={winSources}
+                  highlightLinks={highlightLinks}
+                  title={`خريطة ${d.method} — ${String(activeRow?.Start || "").slice(0, 19)}`}
+                  height={400}
+                />
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <LineChartSvg
+                    title="عدد المصادر المكتشفة في كل نافذة"
+                    xLabels={countsRows.map((r) => String(r.Start || "").slice(11, 19))}
+                    series={[
+                      { name: "Sources", data: countsRows.map((r) => r.Sources), color: "#2563eb" },
+                      { name: "Peak Score", data: countsRows.map((r) => r.Peak), color: "#dc2626" },
+                    ]}
+                    thresholdLines={[{ value: d.threshold, label: "Threshold", color: "#f59e0b" }]}
+                    height={200}
+                  />
+                  <DataTable
+                    data={{
+                      columns: ["Rank", "X", "Y", "Score", "Support", "Independent", "Prominence", "LinkNames"],
+                      rows: winSources,
+                      total_rows: winSources.length,
+                    }}
+                    title="المصادر في هذه النافذة والروابط الداعمة"
+                    searchable={false}
+                    pageSize={8}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <DataTable data={d.sources} title={`جدول مصادر ${d.method} الكامل`} pageSize={12} />
+          {d.reliability_summary && <DataTable data={d.reliability_summary} title="ملخص ثقة الروابط (Reliability)" pageSize={12} />}
+          {d.audit_by_period && <DataTable data={d.audit_by_period} title="تدقيق أسباب رفض القمم (Improved Peak Audit)" pageSize={10} />}
+        </>
+      )}
     </div>
   );
 }
@@ -473,12 +922,13 @@ export function PipelineBResults({ run, activeStageId, stageData }) {
   }
 
   if (activeStageId === "original_localization" || activeStageId === "improved_localization") {
-    return <LocalizationViewer runId={run.run_id} d={d} />;
+    return <LocalizationViewer runId={run.run_id} run={run} d={d} />;
   }
 
   if (activeStageId === "localization_comparison") {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <SideBySideComparisonViewer runId={run.run_id} />
         <DataTable data={d.comparison_table} title="جدول المقارنة بين Original و Improved" pageSize={25} searchable={false} />
         {arts.comparison_png && <AuthorizedMedia runId={run.run_id} relPath={arts.comparison_png} title="مقارنة عدد القمم المتزامنة" />}
       </div>

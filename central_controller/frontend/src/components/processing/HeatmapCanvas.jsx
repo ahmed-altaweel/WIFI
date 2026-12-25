@@ -1,6 +1,43 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 const TRACK_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"];
+const EMPTY_OBJ = {};
+const EMPTY_ARR = [];
+
+function formatScaleTick(val) {
+  if (!Number.isFinite(val)) return "0";
+  if (Math.abs(val) < 1e-9) return "0";
+  return Number(val).toFixed(3).replace(/\.?0+$/, "");
+}
+
+function computeScaleBounds(heatmap, vmin, vmax) {
+  const hasExplicitMin = vmin !== null && vmin !== undefined && Number.isFinite(Number(vmin));
+  const hasExplicitMax = vmax !== null && vmax !== undefined && Number.isFinite(Number(vmax));
+  let dataMin = null;
+  let dataMax = null;
+  if (heatmap && heatmap.length > 0 && heatmap[0]?.length > 0) {
+    for (let r = 0; r < heatmap.length; r++) {
+      for (let c = 0; c < heatmap[r].length; c++) {
+        const v = heatmap[r][c];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          if (dataMin === null || v < dataMin) dataMin = v;
+          if (dataMax === null || v > dataMax) dataMax = v;
+        }
+      }
+    }
+  }
+  const lo = hasExplicitMin ? Number(vmin) : dataMin !== null && dataMin < 0 ? dataMin : 0;
+  const displayHi = hasExplicitMax ? Number(vmax) : dataMax !== null ? dataMax : lo;
+  const hi = displayHi > lo ? displayHi : lo + 1e-8;
+  return {
+    lo,
+    hi,
+    displayLo: lo,
+    displayHi,
+    span: Math.max(hi - lo, 1e-8),
+    hasData: dataMax !== null,
+  };
+}
 
 function infernoColor(t) {
   const x = Math.max(0, Math.min(1, t));
@@ -31,20 +68,28 @@ export function HeatmapCanvas({
   roomLength = 5.0,
   roomWidth = 8.0,
   cellSize = 1.0,
-  devices = {},
+  devices = EMPTY_OBJ,
   txDevices = null,
   heatmap = null,
+  vmin = null,
   vmax = null,
-  sources = [],
-  people = [],
-  trails = {},
-  tracks = [],
-  highlightLinks = [],
+  showColorScale = false,
+  colorScaleLabel = "",
+  sources = EMPTY_ARR,
+  people = EMPTY_ARR,
+  trails = EMPTY_OBJ,
+  tracks = EMPTY_ARR,
+  highlightLinks = EMPTY_ARR,
   title = "",
   height = 430,
 }) {
   const canvasRef = useRef(null);
   const [hoverInfo, setHoverInfo] = useState(null);
+
+  const scaleBounds = useMemo(
+    () => computeScaleBounds(heatmap, vmin, vmax),
+    [heatmap, vmin, vmax]
+  );
 
   const margin = { top: 26, right: 24, bottom: 38, left: 44 };
   const aspect = roomLength / Math.max(roomWidth, 0.1);
@@ -70,22 +115,12 @@ export function HeatmapCanvas({
     if (heatmap && heatmap.length > 0 && heatmap[0]?.length > 0) {
       const rows = heatmap.length;
       const cols = heatmap[0].length;
-      let peak = vmax;
-      if (peak === null || peak === undefined) {
-        peak = 1e-8;
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            const v = heatmap[r][c];
-            if (typeof v === "number" && v > peak) peak = v;
-          }
-        }
-      }
       const cellW = plotW / cols;
       const cellH = plotH / rows;
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const val = heatmap[r][c] ?? 0;
-          const [cr, cg, cb] = infernoColor(val / Math.max(peak, 1e-8));
+          const [cr, cg, cb] = infernoColor((val - scaleBounds.lo) / scaleBounds.span);
           ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
           const x0 = margin.left + c * cellW;
           const y0 = margin.top + (rows - 1 - r) * cellH;
@@ -260,7 +295,7 @@ export function HeatmapCanvas({
     ctx.font = "11px sans-serif";
     ctx.textAlign = "center";
     ctx.fillText("X (m)", margin.left + plotW / 2, canvasH - 4);
-  }, [roomLength, roomWidth, cellSize, devices, txDevices, heatmap, vmax, sources, people, trails, tracks, highlightLinks, canvasW, canvasH, plotW, plotH]);
+  }, [roomLength, roomWidth, cellSize, devices, txDevices, heatmap, scaleBounds, sources, people, trails, tracks, highlightLinks, canvasW, canvasH, plotW, plotH]);
 
   const handleMouseMove = (e) => {
     const canvas = canvasRef.current;
@@ -286,10 +321,10 @@ export function HeatmapCanvas({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "center" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "center", width: "100%" }}>
       <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
         <span style={{ fontWeight: 600, fontSize: 13 }}>{title}</span>
-        <span className="mono field-hint">
+        <span className="mono field-hint" dir="ltr">
           {hoverInfo ? `X=${hoverInfo.x}m, Y=${hoverInfo.y}m${hoverInfo.val !== null ? ` | Score=${Number(hoverInfo.val).toFixed(3)}` : ""}` : "مرّر المؤشر لقراءة الإحداثيات"}
         </span>
       </div>
@@ -301,6 +336,25 @@ export function HeatmapCanvas({
         onMouseLeave={() => setHoverInfo(null)}
         style={{ maxWidth: "100%", height: "auto", borderRadius: 10, border: "1px solid var(--border-color)" }}
       />
+      {showColorScale && (
+        <div className="heatmap-colorbar" aria-label={colorScaleLabel || "مقياس شدة الألوان"}>
+          {colorScaleLabel && (
+            <span className="field-hint" style={{ whiteSpace: "nowrap" }}>
+              {colorScaleLabel}:
+            </span>
+          )}
+          <span className="mono field-hint" dir="ltr">
+            {formatScaleTick(scaleBounds.displayLo)}
+          </span>
+          <div className="heatmap-colorbar-track" aria-hidden="true" />
+          <span className="mono field-hint" dir="ltr">
+            {formatScaleTick((scaleBounds.displayLo + scaleBounds.displayHi) / 2)}
+          </span>
+          <span className="mono field-hint" dir="ltr">
+            {formatScaleTick(scaleBounds.displayHi)}
+          </span>
+        </div>
+      )}
       <div style={{ display: "flex", gap: 14, fontSize: 11.5, color: "var(--text-muted)", flexWrap: "wrap" }}>
         <span>▲ TX (مرسل)</span>
         <span>■ RX (مستقبل)</span>
