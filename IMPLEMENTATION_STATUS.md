@@ -141,3 +141,52 @@ Protected-file & symbol audit (`git diff --name-only fa73908..HEAD`):
 - **Batch 2 scope complete:** All assigned tasks (`P1-4`, `P1-5`, `P3-1`, `P3-4`, `P3-5`, `P3-6`) passed with zero skipped tests or discrepancies.
 - **Note on `P3-2` & `P3-3`:** `P3-2` (scan failure retries & scan locking in `recording_manager.py` / `network_scanner.py`) and `P3-3` (Linux `nmcli` colon-SSID parsing in `network_scanner.py`) remain pending for a future batch and both require **Gated Exception** approval before touching `network_scanner.py`.
 - **Remaining backlog:** Phase 1 backend/frontend (`P1-6`–`P1-10`), Phase 2 (`P2-3`, `P2-6`, `P2-7`), Phase 3 (`P3-2`, `P3-3`), and Phases 4–7 await subsequent batches (remember Plan Gates for `P1-10`, `P2-3`, and Gated Exceptions for `P2-6`, `P3-2`, `P3-3`, `P5-1`, `P5-2`).
+
+---
+
+## Batch 3: Frontend Reliability, UI/UX Elevation & Side-by-Side Comparison (Completed)
+
+Executed tasks: **`P1-9`, `P4-1`, `P4-2`, `P4-3`, `P4-4`, `P6-2`**.
+
+Scope & protected-symbol audit (`git diff --name-only 6623f78..HEAD` before `IMPLEMENTATION_STATUS.md` update):
+- **33 modified/added files**, **100% strictly under `central_controller/frontend/`** (`ZERO` edits to Python backend or `receiver_agent/` files).
+- **Protected frontend symbols verified untouched:** `canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices` in `central_controller/frontend/src/pages/ProcessingPage.jsx` and `autoFillFromExperiment` in `central_controller/frontend/src/components/processing/ConfigConfigurator.jsx` remain completely unaltered.
+
+### Completed Tasks & Commits
+
+| Task ID | Commit | Summary |
+|---|---|---|
+| `P1-9` | `d55aea2` | Moved `offline_tracking` `useMemo` (`offlinePoints` / `groupedTracks`) above all conditional returns in `PipelineBResults` (`central_controller/frontend/src/components/processing/PipelineBResults.jsx`) and added `PageErrorBoundary` (`central_controller/frontend/src/components/PageErrorBoundary.jsx`) with retry and route-reset support in `App.jsx` (`central_controller/frontend/tests/p1_9_offline_tracking_and_error_boundary.test.mjs`). |
+| `P4-1` | `ad33a9e` | Formatted FastAPI array/object validation errors (`formatApiError`, never `[object Object]`) and shared 401 handling (`notifyUnauthorized`) across `apiRequest`, `fetchAuthorizedBlobUrl`, and `downloadAuthorizedFile` in `api/client.js`; stopped WebSocket reconnect loops on `1008`/401 (including handshake check via `/api/auth/me`) and added `reconnectCount` page refetches in `useWebSocket.js`, `App.jsx`, `ProcessingPage.jsx`, `SessionsPage.jsx`, `StoragePage.jsx`, and `AuditPage.jsx`; caught download rejections in `AuthorizedMedia.jsx` and `ProcessingPage.jsx` (`central_controller/frontend/tests/p4_1_errors_downloads_reconnect.test.mjs`). |
+| `P4-2` | `c5c6b1d` | Preserved dirty drafts on scan/background schema refreshes in `NetworksPage.jsx` and `SchemaDesignerPage.jsx`, guarded out-of-order device/recording responses with monotonic request IDs, surfaced 15s scan timeout errors, refreshed device network caches when opening/toggling session receivers, respected stopping/terminal recording states on `recording_progress`, and added backdrop-drag/disable + dirty-discard confirmation across `Modal.jsx`, `SessionsPage.jsx`, `NetworksPage.jsx`, and `SchemaDesignerPage.jsx` (`central_controller/frontend/tests/p4_2_drafts_races_and_modals.test.mjs`). |
+| `P4-3` | `ca3d836` | Added `DraftNumberInput` and `DraftFloatListInput` in `ConfigConfigurator.jsx` to preserve partial numeric (`-105`, decimals, empty) and comma-separated float list drafts without snapping to `0` or stripping separators, and added non-mutating Arabic preflight readiness checks (`central_controller/frontend/src/components/processing/preflight.js`) for missing CSV, missing columns, `status_ok` mismatches, and unpositioned `[0, 0]`/missing devices in `ProcessingPage.jsx` (`central_controller/frontend/tests/p4_3_config_inputs_and_preflight.test.mjs`). |
+| `P4-4` | `318156b` | Extracted shared `LoadingState.jsx`, `SelectableCard.jsx`, and `PageToolbar.jsx` components; added dialog focus save/restore in `Modal.jsx`; unified Light/Dark CSS custom properties, button prominence, opaque sticky `thead th` / `.action-bar-sticky` layers (`z-index < modal-backdrop`), `dir="ltr"` `.mono` alignment for technical tokens, and responsive breakpoints (`375px`, `768px`, `1280px`) across `styles/theme.css`, `StatusBadge.jsx`, `AlertBanner.jsx`, `EmptyState.jsx`, `ConfirmModal.jsx`, and all pages (`central_controller/frontend/tests/p4_4_shared_components_and_accessibility.test.mjs`). |
+| `P6-2` | `eb04163` | Extended `HeatmapCanvas.jsx` with exact `vmin`/`vmax`-bound Inferno colorbar scales (`showColorScale`, `colorScaleLabel`), and added synchronized `SideBySideComparisonViewer` in `PipelineBResults.jsx` (embedded in `localization_comparison` and toggleable inside `LocalizationViewer`) with `AbortController` + monotonic sequence guards, settled-pair playback timing, graceful bounds/single-side error handling, and shared `client.js` auth (`central_controller/frontend/tests/p6_2_side_by_side_comparison.test.mjs`). |
+
+### Verification Commands & Results
+
+1. **Frontend unit & component tests (Node 22 + React 18):**
+   - Command: `node --test central_controller/frontend/tests/*.test.mjs`
+   - Result: **19 passed, 0 failed in 2.15s** (covering `P1-9`, `P4-1`, `P4-2`, `P4-3`, `P4-4`, and `P6-2`).
+2. **Production frontend build:**
+   - Command: `npm.cmd run build` (inside `central_controller/frontend`)
+   - Result: **Exited 0 in 3.47s** (`1608 modules transformed`, `dist/assets/index-BBYtMzQ8.css 21.35 kB`, `dist/assets/index-gHXwneK8.js 414.23 kB`).
+3. **Headless browser responsive & theme verification (Edge Chromium via Playwright with mocked `/api/*` responses):**
+   - Verified both `light` and `dark` themes across `375x812`, `768x1024`, and `1280x800` viewports across all 8 navigation pages: **0 horizontal overflow (`scrollWidth <= innerWidth`), 0 page errors**, opaque sticky `thead th` background and `z-index < 100` confirmed.
+4. **Scope & protected-file audit:**
+   - Command: `git diff --name-only 6623f78..HEAD`
+   - Result: **33 files**, all under `central_controller/frontend/`; zero backend/agent or protected files touched.
+5. **Batch-end full Python & golden test suite:**
+   - Command: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests integration_tests central_controller/backend/tests -v`
+   - Result: **82 passed, 1 warning in 296.93s (0:04:56)** (`36` receiver agent + `21` integration + `10` golden + `15` backend unit tests; 1 pre-existing Starlette `TestClient` `httpx` deprecation warning).
+
+### Golden Regression Check Status
+- **Exact match confirmed:** All 10 tests in `central_controller/backend/tests/golden/test_golden_baselines.py` passed after all Batch 3 commits, and `receiver_agent/tests/test_acquisition_baseline.py` confirmed byte-for-byte identical CSV/JSON/JSONL output.
+
+### Approved Gated Exceptions Applied So Far
+- **`P3-5` (`receiver_agent/agent/network_scanner.py`):** Applied in Batch 2 (`4dac251`); no new gated exceptions applied in Batch 3.
+
+### Skipped Tasks, Discrepancies & Notes for Next Batch (Batch 4)
+- **Batch 3 scope complete:** All assigned tasks (`P1-9`, `P4-1`, `P4-2`, `P4-3`, `P4-4`, `P6-2`) passed with zero skipped items or discrepancies.
+- **Note on frontend test runner:** Added `node --test` tests under `central_controller/frontend/tests/` using Node 22 + existing `esbuild` (`vite` dependency) + `react-dom/client` with a lightweight DOM shim (`central_controller/frontend/tests/helpers/react_dom_harness.mjs`) so zero new npm packages were added to `package.json`.
+- **Remaining backlog for Batch 4+:** Phase 1 (`P1-6`, `P1-7`, `P1-8`, `P1-10`), Phase 2 (`P2-3`, `P2-6`, `P2-7`), Phase 3 (`P3-2`, `P3-3`), Phase 5 (`P5-1`, `P5-2`, `P5-3`, `P5-4`), Phase 6 (`P6-1`), and Phase 7 (`P7-1`, `P7-2`). Remember Plan Gates for `P1-10` and `P2-3`, and Gated Exception approvals for `P2-6`, `P3-2`, `P3-3`, `P5-1`, and `P5-2`.
