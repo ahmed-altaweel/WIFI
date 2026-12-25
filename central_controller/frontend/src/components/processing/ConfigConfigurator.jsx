@@ -1,7 +1,143 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Copy, GitCompare, Plus, RotateCcw, Save, Trash2, Upload, Wand2 } from "lucide-react";
 import { HeatmapCanvas } from "./HeatmapCanvas";
 import { Modal } from "../Modal";
+
+function isCompleteNumericDraft(raw, integer) {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (integer) return /^-?\d+$/.test(trimmed);
+  if (trimmed.endsWith(".")) return false;
+  return /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed);
+}
+
+function DraftNumberInput({
+  value,
+  onCommit,
+  nullable = false,
+  integer = false,
+  className = "input mono",
+  style,
+  placeholder,
+  disabled = false,
+}) {
+  const [draft, setDraft] = useState(null);
+  const lastPropRef = useRef(value);
+
+  useEffect(() => {
+    if (value !== lastPropRef.current) {
+      lastPropRef.current = value;
+      setDraft(null);
+    }
+  }, [value]);
+
+  const displayValue =
+    draft !== null ? draft : value === null || value === undefined ? "" : String(value);
+
+  return (
+    <input
+      type="text"
+      inputMode={integer ? "numeric" : "decimal"}
+      dir="ltr"
+      className={className}
+      style={style}
+      disabled={disabled}
+      placeholder={placeholder}
+      value={displayValue}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (nullable && trimmed === "") {
+          lastPropRef.current = null;
+          onCommit(null);
+          return;
+        }
+        if (isCompleteNumericDraft(raw, integer)) {
+          const parsed = integer ? parseInt(trimmed, 10) : parseFloat(trimmed);
+          if (Number.isFinite(parsed)) {
+            lastPropRef.current = parsed;
+            onCommit(parsed);
+          }
+        }
+      }}
+      onBlur={() => {
+        if (draft === null) return;
+        const trimmed = draft.trim();
+        if (nullable && trimmed === "") {
+          lastPropRef.current = null;
+          onCommit(null);
+        } else if (isCompleteNumericDraft(draft, integer) || (!integer && /^-?\d+\.$/.test(trimmed))) {
+          const parsed = integer ? parseInt(trimmed, 10) : parseFloat(trimmed);
+          if (Number.isFinite(parsed)) {
+            lastPropRef.current = parsed;
+            onCommit(parsed);
+          }
+        }
+        setDraft(null);
+      }}
+    />
+  );
+}
+
+function parsePositiveFloatList(raw) {
+  return String(raw || "")
+    .split(/[,،]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => Number(s))
+    .filter((n) => Number.isFinite(n) && n > 0);
+}
+
+function DraftFloatListInput({ value, onCommit, className = "input mono", style }) {
+  const serializedProp = JSON.stringify(Array.isArray(value) ? value : []);
+  const [draft, setDraft] = useState(null);
+  const lastPropKeyRef = useRef(serializedProp);
+
+  useEffect(() => {
+    if (serializedProp !== lastPropKeyRef.current) {
+      lastPropKeyRef.current = serializedProp;
+      setDraft(null);
+    }
+  }, [serializedProp]);
+
+  const displayValue = draft !== null ? draft : Array.isArray(value) ? value.join(", ") : "";
+
+  return (
+    <input
+      type="text"
+      dir="ltr"
+      className={className}
+      style={style}
+      value={displayValue}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.endsWith(",") || trimmed.endsWith("،") || trimmed.endsWith(".")) {
+          return;
+        }
+        const tokens = raw.split(/[,،]+/).map((s) => s.trim()).filter(Boolean);
+        if (tokens.length === 0) return;
+        const allValid = tokens.every((t) => /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(t) && Number(t) > 0);
+        if (allValid) {
+          const parsed = tokens.map((t) => Number(t));
+          lastPropKeyRef.current = JSON.stringify(parsed);
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => {
+        if (draft === null) return;
+        const parsed = parsePositiveFloatList(draft);
+        if (parsed.length > 0) {
+          lastPropKeyRef.current = JSON.stringify(parsed);
+          onCommit(parsed);
+        }
+        setDraft(null);
+      }}
+    />
+  );
+}
 
 const SECTION_LABELS = {
   experiment: "إعدادات التجربة والفترات الزمنية",
@@ -52,10 +188,10 @@ function DeviceCoordinatesEditor({
     (detectedTransmitters || []).includes(name) ||
     (!(detectedReceivers || []).includes(name) && /^tx/i.test(name));
 
-  const updateCoord = (name, axisIdx, val) => {
+  const updateCoord = (name, axisIdx, numVal) => {
     const next = structuredClone(safeDevices);
     const cur = Array.isArray(next[name]) ? [...next[name]] : [0, 0];
-    cur[axisIdx] = val === "" ? 0 : Number(val);
+    cur[axisIdx] = numVal;
     next[name] = cur;
     onChange(next);
   };
@@ -106,23 +242,19 @@ function DeviceCoordinatesEditor({
                         </span>
                       </td>
                       <td>
-                        <input
-                          type="number"
-                          step="0.1"
+                        <DraftNumberInput
                           className="input mono"
                           style={{ width: 82, padding: "4px 6px" }}
                           value={coords?.[0] ?? 0}
-                          onChange={(e) => updateCoord(name, 0, e.target.value)}
+                          onCommit={(v) => updateCoord(name, 0, v)}
                         />
                       </td>
                       <td>
-                        <input
-                          type="number"
-                          step="0.1"
+                        <DraftNumberInput
                           className="input mono"
                           style={{ width: 82, padding: "4px 6px" }}
                           value={coords?.[1] ?? 0}
-                          onChange={(e) => updateCoord(name, 1, e.target.value)}
+                          onCommit={(v) => updateCoord(name, 1, v)}
                         />
                       </td>
                       <td>
@@ -302,19 +434,15 @@ export function ConfigConfigurator({
             {p.label} {p.unit ? <span className="field-hint">({p.unit})</span> : null}
           </label>
           <div style={{ display: "flex", gap: 6 }}>
-            <input
-              type="number"
-              step="0.1"
+            <DraftNumberInput
               className="input mono"
               value={pt[0] ?? 0}
-              onChange={(e) => onChange(setNested(config, p.key, [Number(e.target.value), pt[1] ?? 0]))}
+              onCommit={(v) => onChange(setNested(config, p.key, [v, pt[1] ?? 0]))}
             />
-            <input
-              type="number"
-              step="0.1"
+            <DraftNumberInput
               className="input mono"
               value={pt[1] ?? 0}
-              onChange={(e) => onChange(setNested(config, p.key, [pt[0] ?? 0, Number(e.target.value)]))}
+              onCommit={(v) => onChange(setNested(config, p.key, [pt[0] ?? 0, v]))}
             />
           </div>
           <div className="field-hint">{p.description} (الافتراضي: {JSON.stringify(p.default)})</div>
@@ -357,20 +485,13 @@ export function ConfigConfigurator({
     }
 
     if (p.type === "float_list") {
-      const str = Array.isArray(val) ? val.join(", ") : "";
       return (
         <div key={p.key} className="field-group">
           <label className="field-label">{p.label}</label>
-          <input
+          <DraftFloatListInput
             className="input mono"
-            value={str}
-            onChange={(e) => {
-              const parsed = e.target.value
-                .split(",")
-                .map((x) => Number(x.trim()))
-                .filter((x) => Number.isFinite(x) && x > 0);
-              onChange(setNested(config, p.key, parsed.length ? parsed : p.default));
-            }}
+            value={val}
+            onCommit={(parsed) => onChange(setNested(config, p.key, parsed))}
           />
           <div className="field-hint">{p.description}</div>
         </div>
@@ -385,27 +506,24 @@ export function ConfigConfigurator({
           {p.unit ? <span className="field-hint mono">[{p.unit}]</span> : null}{" "}
           {p.required && <span style={{ color: "var(--danger)" }}>*</span>}
         </label>
-        <input
-          type={isNum ? "number" : "text"}
-          step={p.step ?? (p.type === "integer" ? 1 : "any")}
-          min={p.min ?? undefined}
-          max={p.max ?? undefined}
-          className={`input ${isNum || p.type === "datetime" ? "mono" : ""}`}
-          value={val === null || val === undefined ? "" : val}
-          placeholder={p.type === "float_nullable" ? "اختياري (فارغ = None)" : ""}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (p.type === "float_nullable" && raw === "") {
-              onChange(setNested(config, p.key, null));
-            } else if (p.type === "integer") {
-              onChange(setNested(config, p.key, raw === "" ? 0 : parseInt(raw, 10)));
-            } else if (p.type === "float" || p.type === "float_nullable") {
-              onChange(setNested(config, p.key, raw === "" ? 0 : parseFloat(raw)));
-            } else {
-              onChange(setNested(config, p.key, raw));
-            }
-          }}
-        />
+        {isNum ? (
+          <DraftNumberInput
+            value={val}
+            nullable={p.type === "float_nullable"}
+            integer={p.type === "integer"}
+            className="input mono"
+            placeholder={p.type === "float_nullable" ? "اختياري (فارغ = None)" : ""}
+            onCommit={(parsed) => onChange(setNested(config, p.key, parsed))}
+          />
+        ) : (
+          <input
+            type="text"
+            dir={p.type === "datetime" ? "ltr" : undefined}
+            className={`input ${p.type === "datetime" ? "mono" : ""}`}
+            value={val === null || val === undefined ? "" : val}
+            onChange={(e) => onChange(setNested(config, p.key, e.target.value))}
+          />
+        )}
         <div className="field-hint">
           {p.description} · الافتراضي: <span className="mono">{p.default === null ? "None" : String(p.default)}</span>
           {p.min !== null && p.max !== null ? ` · النطاق [${p.min} .. ${p.max}]` : ""}

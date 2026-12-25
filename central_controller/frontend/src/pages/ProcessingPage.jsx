@@ -19,11 +19,13 @@ import {
 } from "lucide-react";
 import { apiRequest, downloadAuthorizedFile } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
+import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
 import { StatusBadge } from "../components/StatusBadge";
 import { ConfigConfigurator } from "../components/processing/ConfigConfigurator";
 import { DataTable } from "../components/processing/DataTable";
+import { evaluateRunPreflight } from "../components/processing/preflight";
 import { PipelineAResults } from "../components/processing/PipelineAResults";
 import { PipelineBResults } from "../components/processing/PipelineBResults";
 import { useNotice } from "../hooks/useNotice";
@@ -142,6 +144,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
   const [loadingStage, setLoadingStage] = useState(false);
   const [stageRefreshTick, setStageRefreshTick] = useState(0);
   const [launching, setLaunching] = useState(false);
+  const [preflightConfirmOpen, setPreflightConfirmOpen] = useState(false);
   const [loadingAll, setLoadingAll] = useState(true);
 
   const { notice, clearNotice, showError, showSuccess } = useNotice();
@@ -290,6 +293,18 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
   );
 
   const currentConfig = configDrafts[selectedPipelineId] || selectedPipeline?.defaults || {};
+
+  const preflight = useMemo(
+    () =>
+      evaluateRunPreflight({
+        experiment: selectedExperiment,
+        selectedFiles,
+        config: currentConfig,
+        pipeline: selectedPipeline,
+        detectedDeviceInfo,
+      }),
+    [selectedExperiment, selectedFiles, currentConfig, selectedPipeline, detectedDeviceInfo]
+  );
 
   // Sync runDetail when selectedRunId changes
   const fetchRunDetail = useCallback(async (runId) => {
@@ -528,7 +543,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
     }
   };
 
-  const handleStartRun = async () => {
+  const executeStartRun = async () => {
     if (!selectedExpId) {
       showError("يرجى اختيار تجربة أولاً.");
       return;
@@ -558,6 +573,22 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
     } finally {
       setLaunching(false);
     }
+  };
+
+  const handleStartRun = async () => {
+    if (!selectedExpId) {
+      showError("يرجى اختيار تجربة أولاً.");
+      return;
+    }
+    if (preflight.hasErrors) {
+      showError(preflight.errors.map((e) => e.detail).join("؛ "));
+      return;
+    }
+    if (preflight.hasWarnings) {
+      setPreflightConfirmOpen(true);
+      return;
+    }
+    await executeStartRun();
   };
 
   const handleCancelRun = async () => {
@@ -953,6 +984,66 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               onClearGroundTruth={() => setGroundTruthInfo(null)}
             />
           )}
+
+          {/* Step 4: Preflight Readiness Checklist */}
+          {selectedExperiment && (
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="card-header" style={{ marginBottom: 0 }}>
+                <div>
+                  <h3 className="card-title"><CheckCircle2 size={16} /> قائمة فحص الجاهزية قبل التشغيل</h3>
+                  <div className="card-subtitle">
+                    تحقق استباقي من الملفات والأعمدة وقيمة Status وإحداثيات الأجهزة دون أي تعديل تلقائي على القيم
+                  </div>
+                </div>
+                <span
+                  className={`badge ${
+                    preflight.hasErrors
+                      ? "badge-danger"
+                      : preflight.hasWarnings
+                      ? "badge-warning"
+                      : "badge-success"
+                  }`}
+                >
+                  {preflight.hasErrors
+                    ? `${preflight.errors.length} عائق`
+                    : preflight.hasWarnings
+                    ? `${preflight.warnings.length} تنبيه`
+                    : "جاهز للتشغيل"}
+                </span>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {preflight.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`alert ${
+                      item.status === "error"
+                        ? "alert-danger"
+                        : item.status === "warning"
+                        ? "alert-warning"
+                        : "alert-success"
+                    }`}
+                    style={{ justifyContent: "space-between", alignItems: "flex-start" }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <strong style={{ fontSize: 13 }}>{item.label}</strong>
+                      <span style={{ fontSize: 12.5 }}>{item.detail}</span>
+                    </div>
+                    <span
+                      className={`badge ${
+                        item.status === "error"
+                          ? "badge-danger"
+                          : item.status === "warning"
+                          ? "badge-warning"
+                          : "badge-success"
+                      }`}
+                    >
+                      {item.status === "error" ? "غير جاهز" : item.status === "warning" ? "تحقق" : "موافق"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1180,6 +1271,30 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
           </div>
         </Modal>
       )}
+
+      <ConfirmModal
+        open={preflightConfirmOpen}
+        title="تنبيهات الجاهزية قبل بدء المعالجة"
+        variant="warning"
+        confirmLabel="المتابعة والتشغيل كما هو"
+        cancelLabel="مراجعة الإعدادات"
+        busy={launching}
+        message={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div>رُصدت الملاحظات التالية في قائمة الجاهزية (لن يتم تعديل أي معامل تلقائياً):</div>
+            <ul style={{ margin: 0, paddingInlineStart: 18 }}>
+              {preflight.warnings.map((w) => (
+                <li key={w.id}>{w.detail}</li>
+              ))}
+            </ul>
+          </div>
+        }
+        onConfirm={async () => {
+          setPreflightConfirmOpen(false);
+          await executeStartRun();
+        }}
+        onCancel={() => setPreflightConfirmOpen(false)}
+      />
     </div>
   );
 }
