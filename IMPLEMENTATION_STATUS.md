@@ -301,3 +301,42 @@ Built Stage 2 directly on top of Stage 3 RTL design tokens, Batch 3 (`P4-2`, `P4
 
 ### Golden Regression Check Status
 - **Exact match confirmed:** All 10 tests in `central_controller/backend/tests/golden/test_golden_baselines.py` passed cleanly after all Stage 2 commits (`24631d7`).
+
+---
+
+## Stage 4A Post-Stage-2 Integration Refinements & DB Initialization (Completed)
+
+Executed after Stage 2 (`15caf82`) to close integration gaps between Stage 4A and Stage 2, initialize `room_profiles` safely in the active local SQLite database, and enforce strict `file_path` allowlisting.
+
+### Hard Guardrails Audit
+- **Protected backend & agent files untouched:** Verified via `git diff --name-only 15caf82..HEAD` — zero edits to `processing/pipeline_a/`, `processing/pipeline_b/`, `processing/shared/` (`data_loader.py`, `discovery.py`, `persistence.py`, `schemas.py`), `services/processing_manager.py`, or `receiver_agent/`.
+- **Protected frontend symbols untouched:** Verified `canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices` (`ProcessingPage.jsx`) and `autoFillFromExperiment` (`ConfigConfigurator.jsx`) remain 100% unchanged.
+- **Zero dependency lockfile drift:** `requirements.lock` and `package.json` unchanged.
+- **WAL-safe SQLite online backup & table initialization:** Backed up `central_controller/data/controller.db` via `sqlite3.Connection.backup` to gitignored `central_controller/data/controller.db.bak-stage4a-sync` (`PRAGMA integrity_check == ok`), executed `DatabaseManager.create_tables()`, and confirmed `room_profiles` created alongside all 16 pre-existing tables with identical schemas and row counts (`PRAGMA integrity_check == ok`).
+
+### Refinement Commits
+
+| Feature | Commit | Summary |
+|---|---|---|
+| **Room Profiles × Stage 2 Geometry & Journey Sync** | `3761b0d` | Added Duplicate (`نسخ المحدد`) and Delete (`حذف المحدد`) controls directly inside the Geometry Editor toolbar in `ConfigConfigurator.jsx`, propagated Room Profile mutations from `ProcessingPage.jsx` via `onWorkflowDataChanged` to keep `GuidedJourneyBar` synchronized, and added frontend verification in `central_controller/frontend/tests/stage4a_room_profiles.test.mjs`. |
+| **Quality Checker Strict Allowlist & `tz` Support** | `4d0c35a` | Added optional `tz` localization and strict `file_path` allowlisting against the experiment's discovered files in `QualityCheckerService` and `GET /api/processing/experiments/{experiment_id}/quality-check` (returning `400` for arbitrary/outside or empty selections and invalid `tz`/`experiment_id`), forwarded `tz` and `selectedFiles` from `ProcessingPage.jsx`, and added `test_quality_checker_file_path_allowlist_and_tz_parsing` + `stage4a_quality_checker.test.mjs` coverage. |
+| **Live Ground Truth Recording Guard & Pipeline B Phase Alignment** | `12c2595` | Restricted `LiveGroundTruthLogger` click capture on `SessionsPage.jsx` strictly to active `Recording` status (disabling clicks in `Scheduled`/`Stopping`), added `tz` param on `GET /api/sessions/{session_id}/quality-check` plus optional `align_offset_seconds` / `align_reference_utc` phase alignment in `ground_truth_service.py` and `POST /api/sessions/{session_id}/ground-truth` for non-`:00` Pipeline B `person_start` grids, added profile refresh on `reconnectCount` and out-of-bounds marker warnings in `LiveGroundTruthLogger.jsx`, and added `test_ground_truth_phase_alignment_matches_non_zero_person_start` + `stage4a_ground_truth.test.mjs` coverage. |
+
+### Verification Commands & Results
+
+1. **Targeted Stage 4A backend pytest suites:**
+   - Command: `.\.venv\Scripts\python.exe -m pytest central_controller/backend/tests/test_stage4a_room_profiles.py central_controller/backend/tests/test_stage4a_quality_checker.py central_controller/backend/tests/test_stage4a_ground_truth.py -v`
+   - Result: **9 passed, 1 warning in 12.64s** (`3` Room Profiles + `3` Quality Checker + `3` Ground Truth).
+2. **Frontend unit & component tests (Node 22 + React 18):**
+   - Command: `node --test central_controller/frontend/tests/*.test.mjs`
+   - Result: **43 passed, 0 failed in 2.07s** (all 40 prior tests + 3 new Stage 4A refinement tests).
+3. **Production frontend build:**
+   - Command: `npm.cmd --prefix central_controller/frontend run build`
+   - Result: **Exited 0 in 2.61s** (`1630 modules transformed`, `dist/assets/index-CAjCdUV_.css 29.66 kB`, `dist/assets/index-DrvZFQZU.js 548.01 kB`).
+4. **Full Python regression & golden baseline suite (post all code edits):**
+   - Command: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests integration_tests central_controller/backend/tests -v`
+   - Result: **94 passed, 1 warning in 218.86s (0:03:38)** (`36` receiver agent + `21` integration + `10` golden baselines + `15` Batch 1 backend + `3` Stage 2 + `9` Stage 4A; 1 pre-existing Starlette `TestClient` `httpx` deprecation warning).
+5. **Protected-file audit:**
+   - Command: `git diff --name-only 15caf82..HEAD` (pre-doc commit)
+   - Result: **13 modified/added files**, **0 protected files** or protected symbols modified.
+
