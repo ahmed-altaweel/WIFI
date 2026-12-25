@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Clock,
@@ -18,6 +19,7 @@ import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
 import { PageToolbar } from "../components/PageToolbar";
+import { QualityReportPanel } from "../components/QualityReportPanel";
 import { SelectableCard } from "../components/SelectableCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
@@ -48,6 +50,10 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
   const [modalError, setModalError] = useState("");
   const [busyAction, setBusyAction] = useState("");
   const [savingSession, setSavingSession] = useState(false);
+  const [qualityReport, setQualityReport] = useState(null);
+  const [qualityLoading, setQualityLoading] = useState(false);
+  const [qualityError, setQualityError] = useState("");
+  const [qualityTargetPipeline, setQualityTargetPipeline] = useState("");
   const [editorBaseline, setEditorBaseline] = useState("");
   const [confirmDiscardEditor, setConfirmDiscardEditor] = useState(false);
   const selectedSessionIdRef = useRef(selectedSessionId);
@@ -122,6 +128,8 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     if (selectedSessionId) {
       loadRecordings(selectedSessionId);
       setValidation(null);
+      setQualityReport(null);
+      setQualityError("");
     }
   }, [selectedSessionId, loadRecordings]);
 
@@ -473,6 +481,28 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
     }
   };
 
+  const handleRunQualityCheck = async (pipelineOverride = qualityTargetPipeline) => {
+    if (!selectedSessionId) return;
+    const reqSessionId = selectedSessionId;
+    setQualityLoading(true);
+    setQualityError("");
+    try {
+      const q = pipelineOverride
+        ? `?target_pipeline=${encodeURIComponent(pipelineOverride)}`
+        : "";
+      const res = await apiRequest(`/api/sessions/${encodeURIComponent(reqSessionId)}/quality-check${q}`);
+      if (selectedSessionIdRef.current === reqSessionId) {
+        setQualityReport(res);
+      }
+    } catch (err) {
+      if (selectedSessionIdRef.current === reqSessionId) {
+        setQualityError(err.message);
+      }
+    } finally {
+      setQualityLoading(false);
+    }
+  };
+
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
     if (!q) return sessions;
@@ -688,6 +718,14 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={qualityLoading}
+                    onClick={() => handleRunQualityCheck(qualityTargetPipeline)}
+                  >
+                    <Activity size={13} /> {qualityLoading ? "جاري الفحص..." : "فحص جودة التسجيل"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
                     title="تحديث حالة التسجيل"
                     disabled={busyAction === "refresh"}
                     onClick={handleRefreshSession}
@@ -732,6 +770,22 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
               </div>
 
               <AlertBanner notice={notice} onClose={clearNotice} />
+
+              <QualityReportPanel
+                report={qualityReport}
+                loading={qualityLoading}
+                error={qualityError}
+                targetPipeline={qualityTargetPipeline}
+                onChangeTargetPipeline={(nextPipeline) => {
+                  setQualityTargetPipeline(nextPipeline);
+                  handleRunQualityCheck(nextPipeline);
+                }}
+                onRunCheck={(p) => handleRunQualityCheck(p)}
+                onClose={() => {
+                  setQualityReport(null);
+                  setQualityError("");
+                }}
+              />
 
               {validation && (
                 <div

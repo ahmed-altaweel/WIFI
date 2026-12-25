@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import List
+import asyncio
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.api.deps import get_container, get_current_admin
 from app.models.recording import RecordingResponse
@@ -126,3 +127,21 @@ async def stop_session(
         details={"device_ids": payload.device_ids},
     )
     return res
+
+
+@router.get("/{session_id}/quality-check")
+async def check_session_quality(
+    session_id: str,
+    request: Request,
+    target_pipeline: Optional[str] = Query(default=None),
+    _admin: str = Depends(get_current_admin),
+):
+    container = get_container(request)
+    try:
+        return await asyncio.to_thread(
+            container.quality_checker.check_session_quality,
+            session_id,
+            target_pipeline=target_pipeline,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

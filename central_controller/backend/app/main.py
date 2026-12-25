@@ -24,6 +24,7 @@ from app.services.communication_manager import CommunicationManager
 from app.services.device_manager import DeviceManager
 from app.services.network_manager import NetworkManager
 from app.services.processing_manager import ProcessingManager
+from app.services.quality_checker import QualityCheckerService
 from app.services.room_profile_manager import RoomProfileManager
 from app.services.schema_manager import SchemaManager
 from app.services.session_manager import SessionManager
@@ -85,6 +86,11 @@ class ServiceContainer:
             self.ws_manager,
         )
         self.room_profile_manager = RoomProfileManager(self.db_manager)
+        self.quality_checker = QualityCheckerService(
+            self.db_manager,
+            settings,
+            self.storage_manager,
+        )
 
     def bootstrap(self) -> None:
         self.schema_manager.seed_defaults()

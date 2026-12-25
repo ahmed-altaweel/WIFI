@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
@@ -61,6 +62,24 @@ def preview_experiment(
 ):
     try:
         return get_container(request).processing_manager.get_experiment_preview(experiment_id, tz=tz, limit=limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/experiments/{experiment_id}/quality-check")
+async def check_experiment_quality(
+    experiment_id: str,
+    request: Request,
+    target_pipeline: Optional[str] = Query(default=None),
+    _admin: str = Depends(get_current_admin),
+):
+    container = get_container(request)
+    try:
+        return await asyncio.to_thread(
+            container.quality_checker.check_experiment_quality,
+            experiment_id,
+            target_pipeline=target_pipeline,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

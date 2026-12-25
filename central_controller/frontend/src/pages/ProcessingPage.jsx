@@ -23,6 +23,7 @@ import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { LoadingState } from "../components/LoadingState";
 import { Modal } from "../components/Modal";
+import { QualityReportPanel } from "../components/QualityReportPanel";
 import { SelectableCard } from "../components/SelectableCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { ConfigConfigurator } from "../components/processing/ConfigConfigurator";
@@ -138,6 +139,10 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
   const [selectedRoomProfileId, setSelectedRoomProfileId] = useState("");
   const [validationResult, setValidationResult] = useState(null);
   const [groundTruthInfo, setGroundTruthInfo] = useState(null);
+  const [expQualityReport, setExpQualityReport] = useState(null);
+  const [expQualityLoading, setExpQualityLoading] = useState(false);
+  const [expQualityError, setExpQualityError] = useState("");
+  const [expQualityTarget, setExpQualityTarget] = useState("");
 
   const [previewModal, setPreviewModal] = useState(null);
   const [snapshotModalRun, setSnapshotModalRun] = useState(null);
@@ -408,6 +413,8 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
     setSelectedExpId(expId);
     setValidationResult(null);
     setGroundTruthInfo(null);
+    setExpQualityReport(null);
+    setExpQualityError("");
     const exp = experiments.find((e) => e.experiment_id === expId);
     if (exp) {
       setSelectedFiles(exp.files.filter((f) => f.row_count > 0).map((f) => f.file_path));
@@ -418,6 +425,8 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
     setDataSourceMode(mode);
     setValidationResult(null);
     setGroundTruthInfo(null);
+    setExpQualityReport(null);
+    setExpQualityError("");
     const pool = mode === "upload" ? uploadedExperiments : storedExperiments;
     const currentInPool = pool.find((e) => e.experiment_id === selectedExpId);
     if (!currentInPool) {
@@ -487,6 +496,21 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
       setPreviewModal(res);
     } catch (err) {
       showError(err.message);
+    }
+  };
+
+  const handleCheckExperimentQuality = async (pipelineOverride = expQualityTarget) => {
+    if (!selectedExpId) return;
+    setExpQualityLoading(true);
+    setExpQualityError("");
+    try {
+      const q = pipelineOverride ? `?target_pipeline=${encodeURIComponent(pipelineOverride)}` : "";
+      const res = await apiRequest(`/api/processing/experiments/${encodeURIComponent(selectedExpId)}/quality-check${q}`);
+      setExpQualityReport(res);
+    } catch (err) {
+      setExpQualityError(err.message);
+    } finally {
+      setExpQualityLoading(false);
     }
   };
 
@@ -809,9 +833,19 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                   <Upload size={13} /> رفع ملف بيانات ({uploadedExperiments.length})
                 </button>
                 {selectedExperiment && (
-                  <button type="button" className="btn btn-sm" onClick={handlePreviewExperiment}>
-                    <Eye size={13} /> معاينة عينة البيانات والجدول الزمني
-                  </button>
+                  <>
+                    <button type="button" className="btn btn-sm" onClick={handlePreviewExperiment}>
+                      <Eye size={13} /> معاينة عينة البيانات والجدول الزمني
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={expQualityLoading}
+                      onClick={() => handleCheckExperimentQuality(expQualityTarget)}
+                    >
+                      <Activity size={13} /> {expQualityLoading ? "جاري فحص الجودة..." : "فحص جودة البيانات"}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -950,6 +984,23 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
                     {selectedExperiment.warnings?.map((w, i) => (
                       <div key={i} className="alert alert-warning">{translateBackendMessage(w)}</div>
                     ))}
+
+                    <QualityReportPanel
+                      report={expQualityReport}
+                      loading={expQualityLoading}
+                      error={expQualityError}
+                      targetPipeline={expQualityTarget}
+                      onChangeTargetPipeline={(nextPipeline) => {
+                        setExpQualityTarget(nextPipeline);
+                        handleCheckExperimentQuality(nextPipeline);
+                      }}
+                      onRunCheck={(p) => handleCheckExperimentQuality(p)}
+                      onClose={() => {
+                        setExpQualityReport(null);
+                        setExpQualityError("");
+                      }}
+                      title="فحص جودة ملفات التجربة"
+                    />
 
                     {Object.keys(selectedExperiment.bssid_tx_map || {}).length > 0 && (
                       <div className="alert alert-info">
