@@ -1,9 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Building2, CheckCircle2, Copy, GitCompare, Plus, RotateCcw, Save, Trash2, Upload, Wand2 } from "lucide-react";
+import { Building2, CheckCircle2, ChevronDown, ChevronUp, Copy, GitCompare, Plus, RotateCcw, Save, SlidersHorizontal, Trash2, Upload, Wand2 } from "lucide-react";
 import { translateBackendMessage, translatePipelineName, translateStageName } from "../../utils/arTranslator";
 import { HeatmapCanvas } from "./HeatmapCanvas";
 import { ConfirmModal } from "../ConfirmModal";
 import { Modal } from "../Modal";
+import { SignalTimelineSelector } from "./SignalTimelineSelector";
+import {
+  countModifiedRunConfigStages,
+  getConfigModifiedSummary,
+  getParamDefaultValue,
+  isAdvancedParam,
+  isParamModified,
+  resetDevicesToDefaults,
+} from "./configMetadata";
 
 function isCompleteNumericDraft(raw, integer) {
   const trimmed = raw.trim();
@@ -13,7 +22,7 @@ function isCompleteNumericDraft(raw, integer) {
   return /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed);
 }
 
-function DraftNumberInput({
+export function DraftNumberInput({
   value,
   onCommit,
   nullable = false,
@@ -320,6 +329,7 @@ export function ConfigConfigurator({
   onValidate,
   validationResult,
   experiment,
+  selectedFiles = null,
   detectedDeviceInfo,
   onSyncDevices,
   groundTruthInfo,
@@ -335,8 +345,10 @@ export function ConfigConfigurator({
   onUpdateRoomProfile = null,
   onDuplicateRoomProfile = null,
   onDeleteRoomProfile = null,
+  requestedSection = null,
 }) {
   const [activeSection, setActiveSection] = useState("experiment");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
   const [compareIdA, setCompareIdA] = useState("");
@@ -365,6 +377,36 @@ export function ConfigConfigurator({
 
   const currentSection = sections.includes(activeSection) ? activeSection : sections[0] || "experiment";
   const sectionParams = schema.filter((p) => p.section === currentSection);
+  const essentialSectionParams = useMemo(
+    () => sectionParams.filter((p) => !isAdvancedParam(p)),
+    [sectionParams]
+  );
+  const advancedSectionParams = useMemo(
+    () => sectionParams.filter((p) => isAdvancedParam(p)),
+    [sectionParams]
+  );
+  const modifiedSummary = useMemo(
+    () => getConfigModifiedSummary(pipeline, config),
+    [pipeline, config]
+  );
+  const runConfigModifiedCount = useMemo(
+    () => (pipeline?.pipeline_id === "pipeline_b_comprehensive" ? countModifiedRunConfigStages(config, pipeline?.defaults) : 0),
+    [pipeline, config]
+  );
+  const effectiveSelectedFiles = useMemo(
+    () =>
+      Array.isArray(selectedFiles)
+        ? selectedFiles
+        : (experiment?.files || []).filter((f) => f.row_count > 0).map((f) => f.file_path),
+    [selectedFiles, experiment]
+  );
+
+  useEffect(() => {
+    if (requestedSection?.section && sections.includes(requestedSection.section)) {
+      setActiveSection(requestedSection.section);
+    }
+  }, [requestedSection?.section, requestedSection?.ts, sections]);
+
   const safeRoomProfiles = Array.isArray(roomProfiles) ? roomProfiles : [];
   const selectedRoomProfile = safeRoomProfiles.find((r) => r.profile_id === selectedRoomProfileId) || null;
   const hasRoomProfileActions = Boolean(onSaveRoomProfile || onLoadRoomProfile || safeRoomProfiles.length > 0);
@@ -410,8 +452,37 @@ export function ConfigConfigurator({
     }
   };
 
+  const resetSingleField = (p) => {
+    const defVal = getParamDefaultValue(p, pipeline?.defaults);
+    if (p.type === "devices") {
+      const curDevs = getNested(config, p.key) || {};
+      onChange(setNested(config, p.key, resetDevicesToDefaults(curDevs, defVal)));
+      return;
+    }
+    onChange(setNested(config, p.key, structuredClone(defVal)));
+  };
+
+  const renderModifiedControls = (p, modified) => {
+    if (!modified) return null;
+    return (
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+        <span className="badge badge-info">معدّل</span>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost field-reset-btn"
+          onClick={() => resetSingleField(p)}
+          title="إعادة هذا المعامل إلى القيمة الافتراضية"
+          aria-label={`إعادة ${p.label} للافتراضي`}
+        >
+          <RotateCcw size={11} /> افتراضي
+        </button>
+      </span>
+    );
+  };
+
   const renderField = (p) => {
     const val = getNested(config, p.key);
+    const modified = isParamModified(p, config, pipeline?.defaults);
     if (p.auto_calculated) {
       return (
         <div key={p.key} className="kv-item" style={{ borderStyle: "dashed" }}>
@@ -427,9 +498,12 @@ export function ConfigConfigurator({
 
     if (p.type === "devices") {
       return (
-        <div key={p.key} style={{ gridColumn: "1 / -1" }}>
+        <div key={p.key} className={modified ? "field-modified" : undefined} style={{ gridColumn: "1 / -1" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
-            <div className="field-label">{p.label}</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div className="field-label">{p.label}</div>
+              {renderModifiedControls(p, modified)}
+            </div>
             {detectedDeviceInfo && (
               <span className="badge badge-neutral mono">
                 الأجهزة في البيانات المحددة: {detectedDeviceInfo.all?.length || 0} (TX: {detectedDeviceInfo.transmitters?.length || 0} · RX: {detectedDeviceInfo.receivers?.length || 0})
@@ -453,10 +527,13 @@ export function ConfigConfigurator({
     if (p.type === "point") {
       const pt = Array.isArray(val) ? val : [0, 0];
       return (
-        <div key={p.key} className="field-group">
-          <label className="field-label">
-            {p.label} {p.unit ? <span className="field-hint mono" dir="ltr">({p.unit})</span> : null}
-          </label>
+        <div key={p.key} className={`field-group ${modified ? "field-modified" : ""}`}>
+          <div className="field-header-row">
+            <label className="field-label">
+              {p.label} {p.unit ? <span className="field-hint mono" dir="ltr">({p.unit})</span> : null}
+            </label>
+            {renderModifiedControls(p, modified)}
+          </div>
           <div style={{ display: "flex", gap: 6 }}>
             <DraftNumberInput
               className="input mono"
@@ -476,15 +553,18 @@ export function ConfigConfigurator({
 
     if (p.type === "boolean") {
       return (
-        <div key={p.key} className="kv-item">
-          <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-            <input
-              type="checkbox"
-              checked={Boolean(val)}
-              onChange={(e) => onChange(setNested(config, p.key, e.target.checked))}
-            />
-            <span className="field-label">{p.label}</span>
-          </label>
+        <div key={p.key} className={`kv-item ${modified ? "field-modified" : ""}`}>
+          <div className="field-header-row">
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(val)}
+                onChange={(e) => onChange(setNested(config, p.key, e.target.checked))}
+              />
+              <span className="field-label">{p.label}</span>
+            </label>
+            {renderModifiedControls(p, modified)}
+          </div>
           <div className="field-hint">{p.description}</div>
         </div>
       );
@@ -492,8 +572,11 @@ export function ConfigConfigurator({
 
     if (p.type === "select") {
       return (
-        <div key={p.key} className="field-group">
-          <label className="field-label">{p.label}</label>
+        <div key={p.key} className={`field-group ${modified ? "field-modified" : ""}`}>
+          <div className="field-header-row">
+            <label className="field-label">{p.label}</label>
+            {renderModifiedControls(p, modified)}
+          </div>
           <select
             className="select mono"
             value={val ?? p.default}
@@ -510,8 +593,11 @@ export function ConfigConfigurator({
 
     if (p.type === "float_list") {
       return (
-        <div key={p.key} className="field-group">
-          <label className="field-label">{p.label}</label>
+        <div key={p.key} className={`field-group ${modified ? "field-modified" : ""}`}>
+          <div className="field-header-row">
+            <label className="field-label">{p.label}</label>
+            {renderModifiedControls(p, modified)}
+          </div>
           <DraftFloatListInput
             className="input mono"
             value={val}
@@ -524,12 +610,15 @@ export function ConfigConfigurator({
 
     const isNum = p.type === "integer" || p.type === "float" || p.type === "float_nullable";
     return (
-      <div key={p.key} className="field-group">
-        <label className="field-label">
-          {p.label}{" "}
-          {p.unit ? <span className="field-hint mono" dir="ltr">[{p.unit}]</span> : null}{" "}
-          {p.required && <span style={{ color: "var(--danger)" }}>*</span>}
-        </label>
+      <div key={p.key} className={`field-group ${modified ? "field-modified" : ""}`}>
+        <div className="field-header-row">
+          <label className="field-label">
+            {p.label}{" "}
+            {p.unit ? <span className="field-hint mono" dir="ltr">[{p.unit}]</span> : null}{" "}
+            {p.required && <span style={{ color: "var(--danger)" }}>*</span>}
+          </label>
+          {renderModifiedControls(p, modified)}
+        </div>
         {isNum ? (
           <DraftNumberInput
             value={val}
@@ -579,7 +668,14 @@ export function ConfigConfigurator({
     <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="card-header" style={{ marginBottom: 0 }}>
         <div>
-          <h3 className="card-title">إعدادات الخوارزمية والثوابت — {translatePipelineName(pipeline?.pipeline_id, pipeline?.name)}</h3>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h3 className="card-title">إعدادات الخوارزمية والثوابت — {translatePipelineName(pipeline?.pipeline_id, pipeline?.name)}</h3>
+            <span className={`badge ${modifiedSummary.totalModified > 0 ? "badge-info" : "badge-neutral"}`}>
+              {modifiedSummary.totalModified > 0
+                ? `${modifiedSummary.totalModified} معامل معدّل عن الافتراضي`
+                : "القيم الافتراضية"}
+            </span>
+          </div>
           <div className="card-subtitle">
             المصدر المرجعي: <span className="mono" dir="ltr">{pipeline?.notebook_source}</span> · تحكم كامل عبر الموقع دون تعديل الكود
           </div>
@@ -778,31 +874,67 @@ export function ConfigConfigurator({
 
       {/* Section tabs */}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", borderBottom: "1px solid var(--border-color)", paddingBottom: 10 }}>
-        {sections.map((sec) => (
-          <button
-            key={sec}
-            type="button"
-            className={`btn btn-sm ${currentSection === sec ? "btn-primary" : ""}`}
-            onClick={() => setActiveSection(sec)}
-          >
-            {SECTION_LABELS[sec] || sec}
-          </button>
-        ))}
+        {sections.map((sec) => {
+          const secModCount = modifiedSummary.modifiedBySection[sec] || 0;
+          return (
+            <button
+              key={sec}
+              type="button"
+              className={`btn btn-sm ${currentSection === sec ? "btn-primary" : ""}`}
+              onClick={() => setActiveSection(sec)}
+            >
+              <span>{SECTION_LABELS[sec] || sec}</span>
+              {secModCount > 0 && (
+                <span className="badge badge-info mono" style={{ padding: "1px 6px", fontSize: 10.5 }}>
+                  {secModCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* Execution mode + stage toggles for Pipeline B when in execution section */}
       {currentSection === "execution" && pipeline?.pipeline_id === "pipeline_b_comprehensive" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="form-grid">{sectionParams.map(renderField)}</div>
-          <div className="section-block">
-            <div className="section-title">المراحل المفعّلة (RUN_CONFIG) {config.mode !== "custom" && <span className="badge badge-info">يتبع الوضع: {config.mode}</span>}</div>
+          <div className={`section-block ${runConfigModifiedCount > 0 ? "field-modified" : ""}`}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <div className="section-title">
+                المراحل المفعّلة (RUN_CONFIG)
+                {config.mode !== "custom" && <span className="badge badge-info">يتبع الوضع: {config.mode}</span>}
+                {runConfigModifiedCount > 0 && <span className="badge badge-info">{runConfigModifiedCount} معدّل</span>}
+              </div>
+              {runConfigModifiedCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost field-reset-btn"
+                  onClick={() => onChange({ ...config, run_config: structuredClone(pipeline?.defaults?.run_config || {}) })}
+                >
+                  <RotateCcw size={11} /> استعادة المراحل الافتراضية
+                </button>
+              )}
+            </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 8 }}>
               {stages
                 .filter((st) => st.id !== "final_report")
                 .map((st) => {
                   const checked = Boolean(config.run_config?.[st.id]);
+                  const defChecked = Boolean(pipeline?.defaults?.run_config?.[st.id]);
+                  const stageModified = checked !== defChecked;
                   return (
-                    <label key={st.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: config.mode === "custom" ? "pointer" : "not-allowed", opacity: config.mode === "custom" ? 1 : 0.65 }}>
+                    <label
+                      key={st.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        fontSize: 12.5,
+                        cursor: config.mode === "custom" ? "pointer" : "not-allowed",
+                        opacity: config.mode === "custom" ? 1 : 0.65,
+                        fontWeight: stageModified ? 600 : 400,
+                      }}
+                    >
                       <input
                         type="checkbox"
                         disabled={config.mode !== "custom"}
@@ -825,6 +957,15 @@ export function ConfigConfigurator({
 
       {currentSection !== "execution" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {currentSection === "experiment" && (
+            <SignalTimelineSelector
+              experiment={experiment}
+              selectedFiles={effectiveSelectedFiles}
+              pipelineId={pipeline?.pipeline_id}
+              config={config}
+              onCommitIntervals={(patch) => onChange({ ...config, ...patch })}
+            />
+          )}
           {currentSection === "geometry" && hasRoomProfileActions && (
             <div className="section-block" style={{ gap: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -910,7 +1051,40 @@ export function ConfigConfigurator({
               )}
             </div>
           )}
-          <div className="form-grid">{sectionParams.map(renderField)}</div>
+          {essentialSectionParams.length > 0 ? (
+            <>
+              <div className="form-grid">{essentialSectionParams.map(renderField)}</div>
+              {advancedSectionParams.length > 0 && (() => {
+                const advModCount = advancedSectionParams.filter((p) => modifiedSummary.modifiedKeys.has(p.key)).length;
+                return (
+                  <>
+                    <div className="advanced-toggle-bar">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-expanded={showAdvanced}
+                        onClick={() => setShowAdvanced((v) => !v)}
+                      >
+                        <SlidersHorizontal size={13} />
+                        <span>{showAdvanced ? "إخفاء الإعدادات المتقدمة" : "إعدادات متقدمة"}</span>
+                        <span className="badge badge-neutral mono">{advancedSectionParams.length}</span>
+                        {advModCount > 0 && <span className="badge badge-info">{advModCount} معدّل</span>}
+                        {showAdvanced ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                    </div>
+                    {showAdvanced && (
+                      <div className="advanced-params-panel">
+                        <div className="field-hint">معاملات متقدمة — تعديلها اختياري ويُحفظ مع لقطة التشغيل</div>
+                        <div className="form-grid">{advancedSectionParams.map(renderField)}</div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </>
+          ) : (
+            <div className="form-grid">{sectionParams.map(renderField)}</div>
+          )}
         </div>
       )}
 

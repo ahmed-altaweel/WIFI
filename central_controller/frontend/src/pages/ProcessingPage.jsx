@@ -1156,6 +1156,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnect
               onValidate={handleValidate}
               validationResult={validationResult}
               experiment={selectedExperiment}
+              selectedFiles={selectedFiles}
               detectedDeviceInfo={detectedDeviceInfo}
               onSyncDevices={handleSyncDevicesFromData}
               groundTruthInfo={groundTruthInfo}
