@@ -160,7 +160,16 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
     [scheduleSummaryRefresh]
   );
 
-  const { wsConnected } = useWebSocket(handleWsEvent);
+  const { wsConnected, reconnectCount } = useWebSocket(handleWsEvent);
+  const lastReconnectRef = useRef(reconnectCount);
+
+  useEffect(() => {
+    if (reconnectCount > 0 && reconnectCount !== lastReconnectRef.current) {
+      lastReconnectRef.current = reconnectCount;
+      loadAll();
+    }
+  }, [reconnectCount, loadAll]);
+
   const currentNav = NAV_ITEMS.find((n) => n.id === page);
 
   const navCounts = useMemo(() => {
@@ -316,18 +325,26 @@ function ControllerApp({ username, theme, onToggleTheme, onLogout }) {
                 storageConfig={storageConfig}
                 liveProgress={liveProgress}
                 onRefreshAll={loadAll}
+                reconnectCount={reconnectCount}
               />
             )}
-            {page === "processing" && <ProcessingPage lastProcessingEvent={lastProcessingEvent} liveUploadEvent={liveUploadEvent} />}
+            {page === "processing" && (
+              <ProcessingPage
+                lastProcessingEvent={lastProcessingEvent}
+                liveUploadEvent={liveUploadEvent}
+                reconnectCount={reconnectCount}
+              />
+            )}
             {page === "schemas" && <SchemaDesignerPage schemas={schemas} onRefresh={loadAll} />}
             {page === "storage" && (
               <StoragePage
                 storageConfig={storageConfig}
                 onRefreshStorage={loadAll}
                 liveUploadEvent={liveUploadEvent}
+                reconnectCount={reconnectCount}
               />
             )}
-            {page === "audit" && <AuditPage lastCommandEvent={lastCommandEvent} />}
+            {page === "audit" && <AuditPage lastCommandEvent={lastCommandEvent} reconnectCount={reconnectCount} />}
           </PageErrorBoundary>
         </main>
       </div>

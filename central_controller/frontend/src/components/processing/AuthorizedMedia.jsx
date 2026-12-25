@@ -5,11 +5,14 @@ import { downloadAuthorizedFile, fetchAuthorizedBlobUrl } from "../../api/client
 export function AuthorizedMedia({ runId, relPath, title }) {
   const [blobUrl, setBlobUrl] = useState("");
   const [error, setError] = useState("");
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     if (!runId || !relPath) return;
     let active = true;
     let created = "";
+    setBlobUrl("");
+    setError("");
     const url = `/api/processing/runs/${encodeURIComponent(runId)}/media/${relPath}`;
     fetchAuthorizedBlobUrl(url)
       .then((u) => {
@@ -22,13 +25,28 @@ export function AuthorizedMedia({ runId, relPath, title }) {
         }
       })
       .catch((err) => {
-        if (active) setError(err.message);
+        if (active) setError(err?.message || "تعذّر تحميل الرسم.");
       });
     return () => {
       active = false;
       if (created) URL.revokeObjectURL(created);
     };
   }, [runId, relPath]);
+
+  const handleDownload = async () => {
+    setError("");
+    setDownloading(true);
+    try {
+      await downloadAuthorizedFile(
+        `/api/processing/runs/${encodeURIComponent(runId)}/media/${relPath}`,
+        relPath.split("/").pop()
+      );
+    } catch (err) {
+      setError(err?.message || "تعذّر تنزيل الملف.");
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   if (!relPath) return null;
 
@@ -39,14 +57,10 @@ export function AuthorizedMedia({ runId, relPath, title }) {
         <button
           type="button"
           className="btn btn-sm"
-          onClick={() =>
-            downloadAuthorizedFile(
-              `/api/processing/runs/${encodeURIComponent(runId)}/media/${relPath}`,
-              relPath.split("/").pop()
-            )
-          }
+          disabled={downloading}
+          onClick={handleDownload}
         >
-          <Download size={12} /> تنزيل
+          <Download size={12} /> {downloading ? "جاري التنزيل..." : "تنزيل"}
         </button>
       </div>
       {error && <div className="field-hint" style={{ color: "var(--danger)" }}>{error}</div>}

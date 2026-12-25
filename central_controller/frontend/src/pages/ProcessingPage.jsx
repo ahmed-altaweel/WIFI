@@ -113,7 +113,7 @@ function buildScopedDevices(deviceIds, currentDevices = {}, defaultDevices = {})
   return next;
 }
 
-export function ProcessingPage({ lastProcessingEvent, liveUploadEvent }) {
+export function ProcessingPage({ lastProcessingEvent, liveUploadEvent, reconnectCount = 0 }) {
   const [subTab, setSubTab] = useState("setup"); // "setup" | "results"
   const [experiments, setExperiments] = useState([]);
   const [pipelines, setPipelines] = useState([]);
@@ -140,6 +140,7 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent }) {
   const [activeStageId, setActiveStageId] = useState("");
   const [stageResult, setStageResult] = useState(null);
   const [loadingStage, setLoadingStage] = useState(false);
+  const [stageRefreshTick, setStageRefreshTick] = useState(0);
   const [launching, setLaunching] = useState(false);
   const [loadingAll, setLoadingAll] = useState(true);
 
@@ -343,7 +344,19 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent }) {
     return () => {
       cancelled = true;
     };
-  }, [selectedRunId, activeStageId, activeStageMeta?.status]);
+  }, [selectedRunId, activeStageId, activeStageMeta?.status, stageRefreshTick]);
+
+  const lastReconnectRef = useRef(reconnectCount);
+  useEffect(() => {
+    if (reconnectCount > 0 && reconnectCount !== lastReconnectRef.current) {
+      lastReconnectRef.current = reconnectCount;
+      loadBootstrap();
+      if (selectedRunId) {
+        fetchRunDetail(selectedRunId);
+        setStageRefreshTick((t) => t + 1);
+      }
+    }
+  }, [reconnectCount, loadBootstrap, selectedRunId, fetchRunDetail]);
 
   // Real-time WebSocket updates
   useEffect(() => {
@@ -565,6 +578,15 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent }) {
       showSuccess("أُعيد تشغيل التنفيذ بنجاح.");
     } catch (err) {
       showError(err.message);
+    }
+  };
+
+  const handleExportDownload = async (url, filename) => {
+    clearNotice();
+    try {
+      await downloadAuthorizedFile(url, filename);
+    } catch (err) {
+      showError(err?.message || "فشل تنزيل الملف.");
     }
   };
 
@@ -1020,21 +1042,21 @@ export function ProcessingPage({ lastProcessingEvent, liveUploadEvent }) {
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => downloadAuthorizedFile(`/api/processing/runs/${runDetail.run_id}/export/bundle`, `${runDetail.run_id}_bundle.zip`)}
+                        onClick={() => handleExportDownload(`/api/processing/runs/${encodeURIComponent(runDetail.run_id)}/export/bundle`, `${runDetail.run_id}_bundle.zip`)}
                       >
                         <Archive size={13} /> حزمة ZIP
                       </button>
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => downloadAuthorizedFile(`/api/processing/runs/${runDetail.run_id}/export/json`, `${runDetail.run_id}_results.json`)}
+                        onClick={() => handleExportDownload(`/api/processing/runs/${encodeURIComponent(runDetail.run_id)}/export/json`, `${runDetail.run_id}_results.json`)}
                       >
                         <FileSpreadsheet size={13} /> JSON
                       </button>
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => downloadAuthorizedFile(`/api/processing/runs/${runDetail.run_id}/export/report`, `${runDetail.run_id}_report.md`)}
+                        onClick={() => handleExportDownload(`/api/processing/runs/${encodeURIComponent(runDetail.run_id)}/export/report`, `${runDetail.run_id}_report.md`)}
                       >
                         <FileText size={13} /> التقرير
                       </button>

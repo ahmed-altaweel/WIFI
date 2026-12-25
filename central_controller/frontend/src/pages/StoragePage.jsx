@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Download, FileText, Folder, HardDrive, RefreshCw, Save, Search, UploadCloud } from "lucide-react";
 import { apiRequest, downloadAuthorizedFile } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
@@ -7,7 +7,7 @@ import { StatusBadge } from "../components/StatusBadge";
 import { useNotice } from "../hooks/useNotice";
 import { formatBytes, formatDateTime } from "../utils/formatters";
 
-export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent }) {
+export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent, reconnectCount = 0 }) {
   const [uploads, setUploads] = useState([]);
   const [uploadSearch, setUploadSearch] = useState("");
   const [uploadStatusFilter, setUploadStatusFilter] = useState("all");
@@ -61,6 +61,15 @@ export function StoragePage({ storageConfig, onRefreshStorage, liveUploadEvent }
     loadUploads({ preserveNotice: true });
     browse("", { preserveNotice: true });
   }, [loadUploads, browse]);
+
+  const lastReconnectRef = useRef(reconnectCount);
+  useEffect(() => {
+    if (reconnectCount > 0 && reconnectCount !== lastReconnectRef.current) {
+      lastReconnectRef.current = reconnectCount;
+      loadUploads({ preserveNotice: true });
+      browse(subdir, { preserveNotice: true });
+    }
+  }, [reconnectCount, loadUploads, browse, subdir]);
 
   useEffect(() => {
     if (liveUploadEvent) {

@@ -9,7 +9,16 @@ const require = createRequire(path.join(frontendRoot, "package.json"));
 const esbuild = require("esbuild");
 
 export function installDomShim() {
-  class Element {}
+  class Element {
+    get textContent() {
+      if (this.children.length === 0 && this._textContent !== undefined) return this._textContent;
+      return this.children.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join("");
+    }
+    set textContent(v) {
+      this._textContent = String(v ?? "");
+      this.children = [makeText(v)];
+    }
+  }
   class HTMLIFrameElement extends Element {}
   class HTMLElement extends Element {}
   class SVGElement extends Element {}
@@ -36,14 +45,6 @@ export function installDomShim() {
       disabled: false,
       parentNode: null,
       ownerDocument: doc,
-      get textContent() {
-        if (this.children.length === 0 && this._textContent !== undefined) return this._textContent;
-        return this.children.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join("");
-      },
-      set textContent(v) {
-        this.children = [makeText(v)];
-        this._textContent = String(v ?? "");
-      },
       setAttribute(k, v) {
         this.attributes[k] = String(v);
         if (k === "class") this.className = String(v);
@@ -145,6 +146,7 @@ export function installDomShim() {
   globalThis.HTMLIFrameElement = HTMLIFrameElement;
   globalThis.Node = Element;
   globalThis.window = globalThis;
+  globalThis.location = globalThis.location || { protocol: "http:", host: "localhost:5173" };
   globalThis.document = doc;
   if (!globalThis.navigator) {
     Object.defineProperty(globalThis, "navigator", { value: { userAgent: "node" }, configurable: true });

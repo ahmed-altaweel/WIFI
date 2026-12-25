@@ -19,6 +19,86 @@ export function clearAuth() {
   localStorage.removeItem(USER_KEY);
 }
 
+export function notifyUnauthorized() {
+  clearAuth();
+  window.dispatchEvent(new Event("vtw:unauthorized"));
+}
+
+function formatErrorValue(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => formatErrorValue(item))
+      .filter(Boolean)
+      .join("؛ ");
+  }
+  if (typeof value === "object") {
+    if (value.detail !== undefined && value.detail !== null) {
+      return formatErrorValue(value.detail);
+    }
+    if (value.msg !== undefined) {
+      const loc = Array.isArray(value.loc)
+        ? value.loc.filter((part) => part !== "body").join(".")
+        : value.loc
+        ? String(value.loc)
+        : "";
+      return loc ? `${loc}: ${value.msg}` : String(value.msg);
+    }
+    if (value.message !== undefined) {
+      return formatErrorValue(value.message);
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return "خطأ غير معروف";
+    }
+  }
+  return String(value);
+}
+
+export function formatApiError(data, fallbackText = "فشل الطلب") {
+  const formatted = formatErrorValue(data);
+  return formatted || fallbackText;
+}
+
+async function readResponsePayload(res) {
+  const contentType = res.headers?.get?.("content-type") || "";
+  if (contentType.includes("application/json")) {
+    try {
+      return await res.json();
+    } catch {
+      // fall through to text
+    }
+  }
+  try {
+    const text = await res.text();
+    if (text && (text.trim().startsWith("{") || text.trim().startsWith("["))) {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    }
+    return text;
+  } catch {
+    return "";
+  }
+}
+
+async function throwForFailedResponse(res, fallbackLabel) {
+  if (res.status === 401) {
+    notifyUnauthorized();
+    const data = await readResponsePayload(res);
+    const detail = formatApiError(data, "");
+    throw new Error(detail || "انتهت صلاحية الجلسة؛ يرجى تسجيل الدخول مجدداً.");
+  }
+  const data = await readResponsePayload(res);
+  const fallback = `${fallbackLabel} (${res.status}${res.statusText ? ` ${res.statusText}` : ""})`;
+  throw new Error(formatApiError(data, fallback));
+}
+
 export async function apiRequest(path, options = {}) {
   const token = getStoredToken();
   const headers = {
@@ -28,17 +108,10 @@ export async function apiRequest(path, options = {}) {
   };
 
   const res = await fetch(path, { ...options, headers });
-  if (res.status === 401) {
-    clearAuth();
-    window.dispatchEvent(new Event("vtw:unauthorized"));
-  }
-  const contentType = res.headers.get("content-type") || "";
-  const data = contentType.includes("application/json") ? await res.json() : await res.text();
   if (!res.ok) {
-    const detail = typeof data === "object" && data?.detail ? data.detail : String(data || res.statusText);
-    throw new Error(detail);
+    await throwForFailedResponse(res, "فشل الطلب");
   }
-  return data;
+  return readResponsePayload(res);
 }
 
 export async function fetchAuthorizedBlobUrl(url) {
@@ -47,7 +120,7 @@ export async function fetchAuthorizedBlobUrl(url) {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!res.ok) {
-    throw new Error(`Media load failed (${res.status})`);
+    await throwForFailedResponse(res, "تعذّر تحميل الوسائط");
   }
   const blob = await res.blob();
   return URL.createObjectURL(blob);
@@ -59,7 +132,7 @@ export async function downloadAuthorizedFile(url, filename) {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!res.ok) {
-    throw new Error(`Download failed (${res.status})`);
+    await throwForFailedResponse(res, "تعذّر تنزيل الملف");
   }
   const blob = await res.blob();
   const objUrl = URL.createObjectURL(blob);

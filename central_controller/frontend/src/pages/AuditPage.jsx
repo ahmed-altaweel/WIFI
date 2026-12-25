@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Search, ShieldAlert, Terminal } from "lucide-react";
 import { apiRequest } from "../api/client";
 import { AlertBanner } from "../components/AlertBanner";
@@ -21,7 +21,7 @@ function formatDetails(detailsJson) {
   }
 }
 
-export function AuditPage({ lastCommandEvent }) {
+export function AuditPage({ lastCommandEvent, reconnectCount = 0 }) {
   const [commands, setCommands] = useState([]);
   const [audits, setAudits] = useState([]);
   const [cmdSearch, setCmdSearch] = useState("");
@@ -50,6 +50,14 @@ export function AuditPage({ lastCommandEvent }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  const lastReconnectRef = useRef(reconnectCount);
+  useEffect(() => {
+    if (reconnectCount > 0 && reconnectCount !== lastReconnectRef.current) {
+      lastReconnectRef.current = reconnectCount;
+      load();
+    }
+  }, [reconnectCount, load]);
 
   useEffect(() => {
     if (!lastCommandEvent?.command_id) return;

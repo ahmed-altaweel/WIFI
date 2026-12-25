@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -28,7 +28,7 @@ const TEMPLATE_LABELS = {
 
 const ACTIVE_REC_STATUSES = new Set(["Configuring", "Scheduled", "Recording", "Stopping"]);
 
-export function SessionsPage({ devices, schemas, storageConfig, liveProgress, onRefreshAll }) {
+export function SessionsPage({ devices, schemas, storageConfig, liveProgress, onRefreshAll, reconnectCount = 0 }) {
   const [sessions, setSessions] = useState([]);
   const [sessionSearch, setSessionSearch] = useState("");
   const [selectedSessionId, setSelectedSessionId] = useState("");
@@ -87,6 +87,17 @@ export function SessionsPage({ devices, schemas, storageConfig, liveProgress, on
   useEffect(() => {
     loadSessions({ preserveNotice: true });
   }, [loadSessions]);
+
+  const lastReconnectRef = useRef(reconnectCount);
+  useEffect(() => {
+    if (reconnectCount > 0 && reconnectCount !== lastReconnectRef.current) {
+      lastReconnectRef.current = reconnectCount;
+      loadSessions({ preserveNotice: true });
+      if (selectedSessionId) {
+        loadRecordings(selectedSessionId);
+      }
+    }
+  }, [reconnectCount, selectedSessionId, loadSessions, loadRecordings]);
 
   useEffect(() => {
     if (selectedSessionId) {
