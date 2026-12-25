@@ -5,7 +5,9 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 import socket
+import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +27,19 @@ from app.models.device import DeviceProvisionResponse, DeviceResponse
 from app.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger("vtw.controller.devices")
+
+_CRED_LOCKS_GUARD = threading.Lock()
+_CRED_LOCKS: Dict[Path, threading.RLock] = {}
+
+
+def _get_cred_lock(cred_path: Path) -> threading.RLock:
+    resolved = cred_path.resolve()
+    with _CRED_LOCKS_GUARD:
+        lock = _CRED_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _CRED_LOCKS[resolved] = lock
+        return lock
 
 
 def is_loopback_or_unspecified(host: Optional[str]) -> bool:
@@ -124,58 +139,92 @@ class DeviceManager:
         if hasattr(comm_manager, "_state_lock"):
             self._state_lock = comm_manager._state_lock
 
+    @staticmethod
+    def _read_mqtt_credentials_locked(cred_path: Path) -> Dict[str, Any]:
+        if not cred_path.exists():
+            return {"users": []}
+        try:
+            raw_text = cred_path.read_text(encoding="utf-8")
+            data = json.loads(raw_text)
+        except Exception as exc:
+            logger.error("Corrupt MQTT credentials file '%s'; preserving file: %s", cred_path, exc)
+            raise RuntimeError(f"Corrupt MQTT credentials file '{cred_path}': {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("users", []), list):
+            logger.error("Corrupt MQTT credentials file '%s'; invalid top-level structure.", cred_path)
+            raise RuntimeError(f"Corrupt MQTT credentials file '{cred_path}': invalid schema")
+        return {"users": list(data.get("users", [])), **{k: v for k, v in data.items() if k != "users"}}
+
+    @staticmethod
+    def _write_mqtt_credentials_atomic_locked(cred_path: Path, data: Dict[str, Any]) -> None:
+        cred_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(data, indent=2)
+        tmp_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=cred_path.parent,
+                prefix=f".{cred_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, cred_path)
+        except Exception:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
     def _ensure_controller_mqtt_credentials(self) -> None:
         cred_path = self.settings.mqtt_credentials_file
-        cred_path.parent.mkdir(parents=True, exist_ok=True)
-        data: Dict[str, Any] = {"users": []}
-        if cred_path.exists():
-            try:
-                data = json.loads(cred_path.read_text(encoding="utf-8"))
-            except Exception:
-                data = {"users": []}
-        users = [u for u in data.get("users", []) if u.get("username") != self.settings.mqtt_username]
-        users.insert(
-            0,
-            {
-                "username": self.settings.mqtt_username,
-                "password_hash": hash_password(self.settings.mqtt_password),
-                "role": "controller",
-            },
-        )
-        data["users"] = users
-        cred_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        with _get_cred_lock(cred_path):
+            data = self._read_mqtt_credentials_locked(cred_path)
+            users = [u for u in data.get("users", []) if u.get("username") != self.settings.mqtt_username]
+            users.insert(
+                0,
+                {
+                    "username": self.settings.mqtt_username,
+                    "password_hash": hash_password(self.settings.mqtt_password),
+                    "role": "controller",
+                },
+            )
+            data["users"] = users
+            self._write_mqtt_credentials_atomic_locked(cred_path, data)
 
     def _sync_device_mqtt_credential(self, device_id: str, mqtt_username: str, secret: str) -> None:
         cred_path = self.settings.mqtt_credentials_file
-        cred_path.parent.mkdir(parents=True, exist_ok=True)
-        data: Dict[str, Any] = {"users": []}
-        if cred_path.exists():
-            try:
-                data = json.loads(cred_path.read_text(encoding="utf-8"))
-            except Exception:
-                data = {"users": []}
-        users = [u for u in data.get("users", []) if u.get("username") != mqtt_username]
-        users.append(
-            {
-                "username": mqtt_username,
-                "password_hash": hash_password(secret),
-                "role": "device",
-                "device_id": device_id,
-            }
-        )
-        data["users"] = users
-        cred_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        with _get_cred_lock(cred_path):
+            data = self._read_mqtt_credentials_locked(cred_path)
+            users = [u for u in data.get("users", []) if u.get("username") != mqtt_username]
+            users.append(
+                {
+                    "username": mqtt_username,
+                    "password_hash": hash_password(secret),
+                    "role": "device",
+                    "device_id": device_id,
+                }
+            )
+            data["users"] = users
+            self._write_mqtt_credentials_atomic_locked(cred_path, data)
 
     def _remove_device_mqtt_credential(self, mqtt_username: str) -> None:
         cred_path = self.settings.mqtt_credentials_file
-        if not cred_path.exists():
-            return
-        try:
-            data = json.loads(cred_path.read_text(encoding="utf-8"))
+        with _get_cred_lock(cred_path):
+            if not cred_path.exists():
+                return
+            data = self._read_mqtt_credentials_locked(cred_path)
             data["users"] = [u for u in data.get("users", []) if u.get("username") != mqtt_username]
-            cred_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        except Exception as exc:
-            logger.warning("Failed removing MQTT credential for %s: %s", mqtt_username, exc)
+            self._write_mqtt_credentials_atomic_locked(cred_path, data)
 
     @staticmethod
     def _to_response(dev: DeviceORM) -> DeviceResponse:
