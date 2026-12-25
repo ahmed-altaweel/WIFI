@@ -380,10 +380,51 @@ Executed tasks: **`P1-6` (remaining paths), `P1-8`, `P1-10` (Plan-Gated + 3 safe
 - **Exact match confirmed:** All 10 tests in `central_controller/backend/tests/golden/test_golden_baselines.py` and `receiver_agent/tests/test_acquisition_baseline.py` passed after all Batch 4 edits (`e9d345b`).
 
 ### Handoff Notes for Stage 4B (+ `P7-2`)
-- **Stage 4B scope remaining:**
-  - `P6-2` (`Original` vs `Improved` synchronized side-by-side comparison in `PipelineBResults.jsx` `LocalizationViewer`)
-  - `P7-1` (`integration_tests` cross-system fault tests — verify `mqtt_broker` reconnect/offline behavior, mid-recording stop/retry, mixed agent upload outage recovery)
-  - Remaining Phase 1–3 items if targeted in Stage 4B (`P1-7`, `P2-3`, `P2-6`, `P2-7`, `P3-2`, `P3-3`), plus `P7-2` final documentation & release readiness pass (`docs/PROCESSING_PIPELINES.md`, final `IMPLEMENTATION_STATUS.md`, release checklist).
+- Executed in Stage 4B (`f01b087`) and `P7-2` (`4bfcd23`) below.
 - **Local untracked scratch/prompt file:** `vision-through-wifi-implementation-prompt.md` remains intentionally untracked in the repository root.
+
+---
+
+## Stage 4B & P7-2: Run Comparison, Offline Arabic PDF Report & Final Release Verification (Completed)
+
+Executed strictly under `central_controller/frontend/` (Stage 4B, `f01b087`) and documentation / `.env.example` files (`P7-2`, `4bfcd23`).
+
+### Hard Guardrails & Zero-Drift Audit (`git diff --name-only f23d72d..HEAD`)
+- **Total files touched across `f23d72d..HEAD`:** `139` files.
+- **Zero algorithm drift confirmed across V5, Original, and Improved pipelines:**
+  - `central_controller/backend/app/processing/` (`pipeline_a/`, `pipeline_b/`, `shared/`): **ZERO lines modified**.
+  - `receiver_agent/agent/wifi_reader.py`, `receiver_agent/agent/data_validator.py`: **ZERO lines modified**.
+  - `receiver_agent/agent/local_storage.py` (`write_record`), `receiver_agent/agent/device_info.py` (`synchronized_now`): **unmodified**.
+  - `ProcessingManager` (`start_run`, `retry_run`, `get_heatmap_frame`): **unmodified**.
+  - `ProcessingPage.jsx` (`canonicalDeviceId`, `extractExperimentDevices`, `buildScopedDevices`) and `ConfigConfigurator.jsx` (`autoFillFromExperiment`): **unmodified**.
+  - `central_controller/backend/requirements.lock`: **ZERO lines modified**; `central_controller/frontend/package.json`: unchanged in Stage 4B / `P7-2` (bundled only Stage 3 offline `@fontsource/ibm-plex-sans-arabic` & `@fontsource/jetbrains-mono` fonts).
+- **Single Approved Gated Exception Across Entire Release:**
+  - **`P3-5` (`receiver_agent/agent/network_scanner.py`):** Approved `60.0s` TTL caching of MAC lookup successes and failures inside `WindowsPyWiFiScanner.get_mac_address` and `LinuxWiFiScanner.get_mac_address` (`4dac251`), keeping RSSI/BSSID/frequency/channel extraction, conversion, and ordering strictly untouched.
+
+### Completed Deliverables & Commits
+
+| Deliverable | Commit | Summary |
+|---|---|---|
+| **Stage 4B: Run-to-Run Comparison & Offline Arabic PDF Report** | `f01b087` | Extracted `drawHeatmapScene` & `renderHeatmapSnapshot` (2× DPI offscreen snapshots with light-paper schematic vs preserved dark Inferno heatmap backdrop) in `HeatmapCanvas.jsx`; extracted shared playback, `AbortController`, monotonic sequence guards, and `SynchronizedHeatmapCard` into `SynchronizedHeatmapCompare.jsx` (reused by both `P6-2` `SideBySideComparisonViewer` in `PipelineBResults.jsx` and `RunComparisonViewer.jsx`); built `runComparisonUtils.js` & `RunComparisonViewer.jsx` (`3. مقارنة تشغيلين`) supporting config diff tables, metric deltas, cross-pipeline and mismatched-frame notices, and independent per-run room geometry; built `ReportPrintView.jsx` (`تقرير PDF عربي`) + `@media print` (`print-color-adjust: exact`) rules in `theme.css` using local bundled fonts, `P1-10` header-only media fetches (`fetchAuthorizedBlobUrl`), `Promise.allSettled` graceful quality/media resilience, static PNG heatmap snapshots over `tracking_gif`, and a prominent **«حدود الاستنتاج والقيود المنهجية»** section; verified in `stage4b_run_comparison.test.mjs` & `stage4b_pdf_report.test.mjs`. |
+| **`P7-2`: Final Documentation & `.env.example` Release Pass** | `4bfcd23` | Updated `docs/PROTOCOL_CONTRACT.md`, `README.md`, `README_AR.md`, `central_controller/README.md`, `receiver_agent/README.md`, `central_controller/backend/.env.example`, and `receiver_agent/.env.example` covering `VTW_ADVERTISED_HOST`, `VTW_ADVERTISED_URL`, `VTW_RECONCILE_GRACE_SECONDS`, `VTW_MAX_DATASET_FILES`, `VTW_PROCESSING_RUNS_DIR`, `VTW_AGENT_CONFIG`, header-only REST auth, WebSocket first-frame auth, heartbeat health metrics (`upload_queue`, `last_upload_error`, `active_recording_id`), Room Profiles, Quality Check, Live Ground Truth Logger, Run Comparison, and Offline Arabic PDF Reporting. |
+
+### Final Release Verification Commands & Results (Post `4bfcd23`)
+
+1. **Project-wide protected-file & symbol audit:**
+   - Command: `git diff --name-only f23d72d..HEAD` (plus targeted symbol diff check on `processing/`, `ProcessingManager`, `ProcessingPage.jsx`, `ConfigConfigurator.jsx`, `local_storage.py`, `device_info.py`, `wifi_reader.py`, `data_validator.py`, `network_scanner.py`, `requirements.lock`)
+   - Result: **139 files modified/added since `f23d72d`**, **zero unauthorized edits** to protected algorithms/symbols; only approved `P3-5` Gated Exception in `network_scanner.py`.
+2. **Frontend unit & component tests (Node 22 + React 18):**
+   - Command: `node --test central_controller/frontend/tests/*.test.mjs`
+   - Result: **53 passed, 0 failed in 2.03s** (`2029.88 ms`; includes all prior 47 tests + 6 new Stage 4B tests across `stage4b_run_comparison.test.mjs` and `stage4b_pdf_report.test.mjs`).
+3. **Production frontend build (offline fonts verified):**
+   - Command: `npm.cmd --prefix central_controller/frontend run build`
+   - Result: **Exited 0 in 2.51s** (`1636 modules transformed`, `dist/assets/index-DK1saSs0.css 33.46 kB`, `dist/assets/index-hOBIFSQ6.js 630.16 kB`, plus 24 local `.woff`/`.woff2` `@fontsource` assets).
+4. **Full Python regression & golden baseline suite:**
+   - Command: `.\.venv\Scripts\python.exe -m pytest receiver_agent/tests integration_tests central_controller/backend/tests -v`
+   - Result: **108 passed, 1 warning in 205.31s (0:03:25)** (`39` receiver agent including `test_acquisition_baseline.py` + `21` integration + `10` golden baselines in `test_golden_baselines.py` covering **V5**, **Original**, and **Improved** + `38` controller backend unit/security/Stage 4A suites; 1 pre-existing Starlette `TestClient` `httpx` deprecation warning).
+
+### Final Release Status
+- **Ready for Release:** Zero algorithm drift across **V5**, **Original**, and **Improved** localization pipelines; 100% pass across all 108 Python tests and 53 frontend tests; single approved Gated Exception (`P3-5` `network_scanner.py` `get_mac_address` MAC caching).
+
 
 
